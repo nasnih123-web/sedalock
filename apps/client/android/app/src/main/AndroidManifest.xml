@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme">
+
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
+            android:name=".MainActivity"
+            android:label="@string/title_activity_main"
+            android:theme="@style/AppTheme.NoActionBarLaunch"
+            android:launchMode="singleTask"
+            android:exported="true">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+        </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths"></meta-data>
+        </provider>
+
+        <!-- SedaLock Phase 3 (Worker C): FCM receiver for signed remote-lock
+             commands. exported=false: only Firebase may deliver to it.
+             Worker B's components (GuardService, DeviceAdminReceiver,
+             BootReceiver, LockOverlayActivity, accessibility service) are
+             NOT declared here; the coordinator merges them from Worker B's
+             report. See the Phase-3 report for the exact blocks. -->
+        <service
+            android:name=".fcm.SedaLockMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- SedaLock Phase 3 (Worker B, merged by coordinator): foreground
+             guard service. The foregroundServiceType is microphone
+             (API 29+), so the service must be started with
+             startForeground(id, notification,
+             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE). -->
+        <service
+            android:name=".lock.GuardService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- Device-admin receiver (Worker B). The android:permission is
+             what makes this a protected receiver: only the system can
+             deliver DEVICE_ADMIN_ENABLED/DISABLED to it, and the same
+             attribute is what lets DevicePolicyManager bind it. -->
+        <receiver
+            android:name=".lock.SedaLockDeviceAdminReceiver"
+            android:label="@string/app_name"
+            android:description="@string/device_admin_disclosure"
+            android:permission="android.permission.BIND_DEVICE_ADMIN"
+            android:exported="true">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin_policies" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Boot receiver (Worker B, R1 §7). BOOT_COMPLETED delivery
+             NEVER starts the guard: if it was armed, the receiver only
+             sets GUARD_NEEDS_USER_ACTIVATION (persisted; the UI prompts
+             the user to re-activate). The FCM token is re-checked on boot. -->
+        <receiver
+            android:name=".lock.SafeModeBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Accessibility lock service (Worker B). Bound only by the
+             system (BIND_ACCESSIBILITY_SERVICE is the binding permission);
+             the user must enable it in Settings > Accessibility. -->
+        <service
+            android:name=".lock.SedaLockAccessibilityService"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- Lock overlay (Worker B). Shown by LockEngine for the instant
+             lock (opaque, keyguard-blocking, never dismissible). -->
+        <activity
+            android:name=".lock.LockOverlayActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:showOnLockScreen="true"
+            android:turnScreenOn="true"
+            android:theme="@style/AppTheme.NoActionBarLaunch" />
+    </application>
+
+    <!-- Permissions -->
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- SedaLock Phase 3 (Worker C): -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- POST_NOTIFICATIONS is a runtime permission only on API 33+; on
+         older devices the declaration is ignored and notifications are
+         governed by NotificationManager.areNotificationsEnabled(). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- NOTE: BIND_DEVICE_ADMIN is NOT declared as a uses-permission. It is
+         a signature-level permission that the DeviceAdminReceiver (Worker B)
+         declares on its own <receiver> via
+         android:permission="android.permission.BIND_DEVICE_ADMIN". -->
+</manifest>
