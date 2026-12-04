@@ -175,7 +175,7 @@ class GuardService : Service() {
                 setArmed(false)
                 // An explicit stop also resolves a pending re-activation
                 // prompt: the user chose "off", not "activate later".
-                clearNeedsUserActivation()
+                clearNeedsUserActivation(this)
                 if (wasListening) {
                     // Explicit stop only: a stop requested while the guard
                     // never listened (e.g. stop on a fresh install) writes
@@ -334,7 +334,7 @@ class GuardService : Service() {
         setArmed(true)
         // The user re-activated the guard (e.g. after a reboot that set
         // GUARD_NEEDS_USER_ACTIVATION): the activation prompt is done.
-        clearNeedsUserActivation()
+        clearNeedsUserActivation(this)
         Log.i(TAG, "Guard listening (mode=${config.lockMode.apiValue})")
     }
 

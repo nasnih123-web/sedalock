@@ -64,8 +64,10 @@ dependencies {
     implementation('com.github.k2-fsa:sherpa-onnx:v2.0.1') {
         // The v2.0.1 POM also pulls sherpa-onnx-jvm, whose classes
         // duplicate the AAR's — exclude it or checkDebugDuplicateClasses
-        // fails. (Verified against the published POM, 2026-12-04.)
-        exclude group: 'com.github.k2-fsa', module: 'sherpa-onnx-jvm'
+        // fails. (Verified against the published POM, 2026-12-04. NOTE:
+        // the submodule group is com.github.k2-fsa.sherpa-onnx, NOT
+        // com.github.k2-fsa — the shorter group matches nothing.)
+        exclude group: 'com.github.k2-fsa.sherpa-onnx', module: 'sherpa-onnx-jvm'
     }
     // Standalone ONNX Runtime (Worker A uses it for AASIST anti-spoof).
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.32.0'
@@ -73,6 +75,10 @@ dependencies {
     // firebase-messaging-ktx is discontinued — do NOT use it.
     implementation platform('com.google.firebase:firebase-bom:35.2.0')
     implementation 'com.google.firebase:firebase-messaging'
+    // Play Services base: GoogleApiAvailability (SedaLockMessagingService
+    // uses it to tell NO_GMS from NO_INTERNET). firebase-messaging does
+    // NOT pull it in (only basement/tasks), so it is declared here.
+    implementation 'com.google.android.gms:play-services-base:18.5.0'
     // EncryptedSharedPreferences for TrustStore. 1.1.0 is the latest stable
     // (July 2025); Google deprecated its APIs in that release but ships no
     // migration, and the Phase-3 contract mandates this store.
