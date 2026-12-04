@@ -1,0 +1,91 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+    namespace = "ir.sedalock.app"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "ir.sedalock.app"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "1.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+    kotlinOptions {
+        // Coordinator fix: '21' needs JDK 21 to compile. The SDK install
+        // in progress uses Temurin 17 and AGP 8.13 runs on JDK 17, so '17'
+        // is the safe target (works with JDK 17 and 21 alike).
+        jvmTarget = '17'
+    }
+    packagingOptions {
+        // sherpa-onnx bundles its own libonnxruntime.so and the standalone
+        // onnxruntime-android AAR bundles another copy; without pickFirst
+        // the build fails on a duplicate JNI library. pickFirst keeps the
+        // first copy on the path. THE FIRST GRADLE BUILD MUST VERIFY which
+        // copy wins and that both sherpa-onnx and the AASIST ONNX session
+        // still load at runtime (Worker A owns the ML load path).
+        pickFirst 'lib/arm64-v8a/libonnxruntime.so'
+        pickFirst 'lib/armeabi-v7a/libonnxruntime.so'
+        pickFirst 'lib/x86_64/libonnxruntime.so'
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    // SedaLock Phase 3 (Worker C) — pinned versions; see the Phase-3 report
+    // for how each was verified. No WorkManager: nothing here uses it.
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:2.4.21"
+    // sherpa-onnx via JitPack (Worker A uses it for the speaker pipeline).
+    implementation 'com.github.k2-fsa:sherpa-onnx:v2.0.1'
+    // Standalone ONNX Runtime (Worker A uses it for AASIST anti-spoof).
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.32.0'
+    // Firebase BoM; firebase-messaging takes NO version (BoM manages it).
+    // firebase-messaging-ktx is discontinued — do NOT use it.
+    implementation platform('com.google.firebase:firebase-bom:35.2.0')
+    implementation 'com.google.firebase:firebase-messaging'
+    // EncryptedSharedPreferences for TrustStore. 1.1.0 is the latest stable
+    // (July 2025); Google deprecated its APIs in that release but ships no
+    // migration, and the Phase-3 contract mandates this store.
+    implementation 'androidx.security:security-crypto:1.1.0'
+    // Ed25519 on minSdk 24 (java.security Ed25519 needs API 33).
+    // Latest verified 2026-12-04: 1.87 (Maven Central, 11 Nov 2026).
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
+    testImplementation "junit:junit:$junitVersion"
+    testImplementation 'org.bouncycastle:bcprov-jdk18on:1.87'
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
