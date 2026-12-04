@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SedaLock device-admin policies.
+     force-lock ONLY. No wipe-data, no reset-password, no limit-password,
+     no other policy is ever requested. The native activation flow must
+     never contradict the onboarding disclosure (strings.xml,
+     `device_admin_disclosure`): the admin right is used solely for
+     immediate screen lock, with no access to erasing data. -->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-policies>
+        <force-lock />
+    </uses-policies>
+</device-admin>

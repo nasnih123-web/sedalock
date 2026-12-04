@@ -1,0 +1,41 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+
+buildscript {
+    
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.13.0'
+        classpath 'com.google.gms:google-services:4.4.4'
+        // Kotlin Gradle plugin 2.4.21 (conservative; fits AGP 8.13.0 +
+        // Gradle 8.14.3). Kept as a buildscript classpath because this
+        // project does not use the plugins DSL / version catalogs.
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21"
+
+        // NOTE: Do not place your application dependencies here; they belong
+        // in the individual module build.gradle files
+    }
+}
+
+apply from: "variables.gradle"
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+        // JitPack, scoped to the sherpa-onnx group ONLY, so no other
+        // dependency can ever resolve from JitPack.
+        maven {
+            url 'https://jitpack.io'
+            content {
+                includeGroupByRegex 'com\\.github\\.k2-fsa.*'
+            }
+        }
+    }
+}
+
+task clean(type: Delete) {
+    delete rootProject.buildDir
+}

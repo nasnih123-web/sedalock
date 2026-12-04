@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SedaLock accessibility service config.
+     Minimal on purpose: the service exists only to perform
+     GLOBAL_ACTION_LOCK_SCREEN on request (see SedaLockAccessibilityService).
+     It reads NO window content (canRetrieveWindowContent="false") and
+     consumes NO accessibility events (onAccessibilityEvent is a no-op);
+     typeAllMask is declared only because the framework requires a
+     non-empty event-type set to keep the service bound and able to
+     performGlobalAction. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/accessibility_service_description" />
