@@ -24,10 +24,13 @@ android {
         }
     }
     kotlinOptions {
-        // Coordinator fix: '21' needs JDK 21 to compile. The SDK install
-        // in progress uses Temurin 17 and AGP 8.13 runs on JDK 17, so '17'
-        // is the safe target (works with JDK 17 and 21 alike).
-        jvmTarget = '17'
+        // Must match the Java target (VERSION_21) in the generated
+        // capacitor.build.gradle — the Kotlin plugin fails the build
+        // when Java and Kotlin JVM targets differ. The build runs on
+        // JDK 21 (GitHub Actions), so '21' is correct here. (An
+        // earlier '17' was a workaround for a local JDK 17 install
+        // that no longer governs the build.)
+        jvmTarget = '21'
     }
     packagingOptions {
         // sherpa-onnx bundles its own libonnxruntime.so and the standalone
