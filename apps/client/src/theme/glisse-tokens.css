@@ -1,0 +1,86 @@
+@import "@fontsource-variable/vazirmatn";
+
+:root {
+  direction: rtl;
+  font-family: "Vazirmatn Variable", system-ui, -apple-system, sans-serif;
+  font-feature-settings: "ss01" 1;
+  --lg-corner-shape: squircle;
+  --lg-press-stretch: normal;
+  --lg-rim-shine: 0.88;
+  --lg-glass-dispersion: 1.15;
+  --lg-glass-bend: 1.45;
+  --lg-blur: 22px;
+}
+
+[data-theme="dark"] {
+  --lg-glass: rgb(22 32 58 / 0.34);
+  /* Near-opaque glass for Sheet panels: the default translucent glass
+     lets saturated content behind the sheet (e.g. the red emergency-lock
+     button) bleed through. Used only on the two Sheets. */
+  --sedalock-sheet-glass: rgb(13 20 38 / 0.96);
+  --lg-fill: #38bdf8;
+  --lg-on: #34d399;
+  --lg-off: rgb(148 163 184 / 0.28);
+  --lg-destructive: #fb7185;
+  --lg-foreground: #f8fafc;
+}
+
+[data-theme="light"] {
+  --lg-glass: rgb(255 255 255 / 0.42);
+  --sedalock-sheet-glass: rgb(255 255 255 / 0.97);
+  --lg-fill: #0284c7;
+  --lg-on: #10b981;
+  --lg-off: rgb(100 116 139 / 0.25);
+  --lg-destructive: #e11d48;
+  --lg-foreground: #0f172a;
+}
+
+.sedalock-lens-orb {
+  border-radius: 50%;
+  /* The app-wide --lg-corner-shape is squircle, and the Glisse glass
+     shader draws its rim from that shape, so border-radius: 50% alone
+     still renders a rounded square. A per-element corner-shape override
+     is the documented theming escape hatch: round draws a true circle. */
+  --lg-corner-shape: round;
+  corner-shape: round;
+  --lg-glass-depth: 0.65;
+  --lg-glass-bend: 1.70;
+  --lg-glass-dispersion: 1.40;
+  --lg-glass-zoom: 1.24;
+  --lg-blur: 4px;
+}
+
+/* SegmentedControls are stretched full-width by their card parents, but
+   Glisse sizes every segment to a fixed --lg-tab-width (84px): the tabs
+   then occupy only part of the bar, long Persian labels wrap and spill,
+   and the selection thumb (sized from the same variable) lands in empty
+   space. Sizing the segments as an even share of the bar (the component
+   sets --lg-tabs itself) makes tabs, thumb and the JS slot measurement
+   agree, and lets long labels fit on one line. SegmentedControls only —
+   the TabBar is content-sized and keeps its fixed 72px segments. */
+.sedalock-segmented-fill {
+  --lg-tab-width: calc(100% / var(--lg-tabs));
+}
+
+/* The bar is stretched full-width by its card, but the labels row inside
+   it is a flex item sized to its content, so a percentage --lg-tab-width
+   is cyclic for the tabs (they fall back to content width, the long
+   labels wrap, and the thumb — which resolves the same percentage
+   against the bar — no longer matches its tab). Force the row to the
+   bar's full width and share it evenly between the tabs. */
+.sedalock-segmented-fill .lg-tab-labels {
+  width: 100%;
+  /* The row reserves "room" (negative margin + padding) for the lens to
+     bulge into on press. That room shrinks the tabs below the JS slot
+     width, so the thumb (positioned by the JS slot) lands ~16px off its
+     tab. Our cards give the control 16px of empty padding on each side,
+     so the bulge has somewhere to go without the room; removing it makes
+     the tabs exactly slot-wide and the thumb lands centred on its tab. */
+  margin: 0;
+  padding: 0;
+}
+
+.sedalock-segmented-fill .lg-tab {
+  flex: 1 1 0;
+  width: auto;
+}
