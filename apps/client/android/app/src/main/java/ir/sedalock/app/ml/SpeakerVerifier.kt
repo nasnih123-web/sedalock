@@ -39,7 +39,7 @@ class SpeakerVerifier private constructor(context: Context) : SpeakerEngine {
             debug = false,
             provider = "cpu",
         )
-        extractor = SpeakerEmbeddingExtractor(config)
+        extractor = SpeakerEmbeddingExtractor(context.assets, config)
     }
 
     /**
@@ -56,7 +56,7 @@ class SpeakerVerifier private constructor(context: Context) : SpeakerEngine {
         // for the extractor, not for OnlineStream, so no stream release is
         // called here. First Gradle build must confirm whether OnlineStream
         // has release()/close() and, if so, add it in a finally block.
-        stream.acceptWaveform(AudioUtils.SAMPLE_RATE, samples)
+        stream.acceptWaveform(samples, AudioUtils.SAMPLE_RATE)
         stream.inputFinished()
         if (!extractor.isReady(stream)) {
             throw IllegalStateException("استخراج بردار صدا آماده نشد")

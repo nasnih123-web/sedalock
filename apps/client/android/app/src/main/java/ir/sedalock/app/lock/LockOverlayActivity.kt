@@ -34,6 +34,7 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import ir.sedalock.app.R
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

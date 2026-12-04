@@ -72,7 +72,7 @@ class PersianAsr private constructor(context: Context) : AsrEngine {
             ),
             modelConfig = modelConfig,
         )
-        recognizer = OfflineRecognizer(config)
+        recognizer = OfflineRecognizer(context.assets, config)
     }
 
     /**

@@ -79,6 +79,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import ir.sedalock.app.MainActivity
+import ir.sedalock.app.R
 import ir.sedalock.app.fcm.TrustStore
 import ir.sedalock.app.ml.AudioUtils
 import ir.sedalock.app.ml.ModelManager

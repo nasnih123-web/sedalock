@@ -61,7 +61,12 @@ dependencies {
     // for how each was verified. No WorkManager: nothing here uses it.
     implementation "org.jetbrains.kotlin:kotlin-stdlib:2.4.21"
     // sherpa-onnx via JitPack (Worker A uses it for the speaker pipeline).
-    implementation 'com.github.k2-fsa:sherpa-onnx:v2.0.1'
+    implementation('com.github.k2-fsa:sherpa-onnx:v2.0.1') {
+        // The v2.0.1 POM also pulls sherpa-onnx-jvm, whose classes
+        // duplicate the AAR's — exclude it or checkDebugDuplicateClasses
+        // fails. (Verified against the published POM, 2026-12-04.)
+        exclude group: 'com.github.k2-fsa', module: 'sherpa-onnx-jvm'
+    }
     // Standalone ONNX Runtime (Worker A uses it for AASIST anti-spoof).
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.32.0'
     // Firebase BoM; firebase-messaging takes NO version (BoM manages it).

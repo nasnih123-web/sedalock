@@ -49,7 +49,7 @@ class VadGate private constructor(context: Context) : VadEngine {
             sampleRate = AudioUtils.SAMPLE_RATE,
             numThreads = 1,
         )
-        vad = Vad(modelConfig)
+        vad = Vad(context.assets, modelConfig)
     }
 
     /**
