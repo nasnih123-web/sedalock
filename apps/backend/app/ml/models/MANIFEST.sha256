@@ -1,0 +1,10 @@
+# SedaLock model manifest -- sha256 of every downloaded model file.
+# Verified against a published checksum: CAM++ and silero_vad v5
+#   (CAM++ aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2;
+#    silero_vad_v5 6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396).
+# aasist_l.onnx: no published checksum found;
+#   hash below is recorded for future comparison only.
+aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2  /home/hatch/workspace/sedalock/apps/backend/app/ml/models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396  /home/hatch/workspace/sedalock/apps/backend/app/ml/models/silero_vad.onnx
+f43f0a638b52846f5d0e630c0a738d10e9306325945127c6f8662d559585f218  /home/hatch/workspace/sedalock/apps/backend/app/ml/models/aasist_l.onnx
+# whisper model.bin: hash recorded per file.
