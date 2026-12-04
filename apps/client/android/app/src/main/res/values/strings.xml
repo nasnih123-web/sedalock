@@ -1,0 +1,21 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">سپر صوتی</string>
+    <string name="title_activity_main">سپر صوتی</string>
+    <string name="package_name">ir.sedalock.app</string>
+    <string name="custom_url_scheme">ir.sedalock.app</string>
+
+    <!-- SedaLock Phase 3 (native lock) -->
+    <!-- Device-admin disclosure — EXACT text from OnboardingWizard step 3.
+         The native activation flow must never contradict it. -->
+    <string name="device_admin_disclosure">سپر صوتی از دسترسی مدیر دستگاه صرفاً برای قفل فوری صفحه استفاده می‌کند و هیچ دسترسی به پاک‌کردن اطلاعات ندارد.</string>
+    <string name="accessibility_service_description">مسیر اختیاری و آزمایشی قفل با دسترس‌پذیری؛ محتوای صفحه خوانده نمی‌شود و جایگزین پیش‌فرض قفل با مدیر دستگاه نیست.</string>
+    <string name="guard_notification_channel_name">سپر صوتی</string>
+    <string name="guard_notification_channel_description">اعلان پایدار نگهبان صوتی در زمان گوش‌دادن</string>
+    <string name="guard_notification_title">سپر صوتی فعال است</string>
+    <string name="guard_notification_text">در حال گوش‌دادن برای فرمان قفل صوتی</string>
+    <string name="guard_notification_stop_action">توقف نگهبان</string>
+    <string name="overlay_title">این گوشی با سپر صوتی قفل شد</string>
+    <string name="overlay_lock_time">ساعت قفل: %1$s</string>
+    <string name="overlay_unlock_hint">برای استفاده از گوشی، ابتدا قفل صفحه را باز کنید.</string>
+</resources>
