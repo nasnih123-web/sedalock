@@ -1,0 +1,42 @@
+# Credentials -- never commit
+google-services.json
+**/firebase-service-account.json
+secrets/
+.env
+.env.*
+!.env.example
+
+# Dependencies -- never commit
+node_modules/
+.venv/
+venv/
+
+# Build outputs -- never commit
+dist/
+build/
+.gradle/
+local.properties
+android/app/build/
+android/build/
+coverage/
+.pytest_cache/
+__pycache__/
+*.pyc
+
+# ML model binaries -- downloaded via infra/scripts/fetch_models.sh, never commit
+*.onnx
+*.bin
+.cache/
+
+# Misc
+*.keystore
+*.jks
+*.db
+*.sqlite3
+.idea/
+*.iml
+.DS_Store
+*.log
+
+# Binary asset bundle -- uploaded to GitHub via web UI only (App cannot push binaries)
+android-binary-assets.zip
