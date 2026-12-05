@@ -40,6 +40,38 @@ function extractIsSpeech(payload: unknown, rms: number): boolean {
   return rms > 0.02;
 }
 
+export interface AudioLevelThrottleState {
+  lastMs: number;
+  lastRms: number;
+  lastSpeech: boolean;
+}
+
+/**
+ * 6c throttle decision (pure, tested): forward a native audio-level post
+ * to the guard store at most once per 200 ms, and only when something
+ * actually changed (rms moved >= 0.02 or the speech flag flipped).
+ *
+ * The speech flip MUST respect the same 200 ms gate as the level. The
+ * earlier version let a flip through immediately, and in a noisy room
+ * the VAD flag chatters around the threshold — each flip re-rendered
+ * the whole app, up to ~12x/sec, defeating the throttle. A flip is
+ * never lost: prev.lastSpeech only updates on a forwarded write, so a
+ * flip that arrives inside the window is carried by the next gated
+ * write, at most 200 ms later. The first flip is immediate (lastMs
+ * starts at 0). isSpeech only drives the backdrop glow — never the lock
+ * decision, which is native — so a <=200 ms delay is harmless.
+ */
+export function shouldForwardAudioLevel(
+  prev: AudioLevelThrottleState,
+  rms: number,
+  speech: boolean,
+  nowMs: number,
+): boolean {
+  const speechChanged = speech !== prev.lastSpeech;
+  const levelChanged = Math.abs(rms - prev.lastRms) >= 0.02;
+  return (speechChanged || levelChanged) && nowMs - prev.lastMs >= 200;
+}
+
 function startedOk(value: unknown): boolean {
   if (value === undefined || value === null) {
     return true;
@@ -96,14 +128,14 @@ export function GuardDashboard() {
   const [auditOpen, setAuditOpen] = useState(false);
   const [guardErrorFa, setGuardErrorFa] = useState('');
   const unsubscribersRef = useRef<Array<() => void>>([]);
-  // 6c — throttle for the onAudioLevel listener (see toggleGuard below):
-  // the native guard posts a level ~10-12x/sec while listening, and every
-  // post used to write to the guard store. audioLevel is never rendered by
-  // any component and isSpeech only flips the backdrop — but App subscribes
-  // to the WHOLE guard store, so each write re-rendered the entire app
-  // ~12x/sec while listening. Forward at most every 200 ms, and only when
-  // the value actually changed (rms moved >= 0.02 or speech flipped);
-  // a silent room then produces zero store writes at all.
+  // 6c — throttle for the onAudioLevel listener (see toggleGuard below
+  // and shouldForwardAudioLevel above): the native guard posts a level
+  // ~12x/sec while listening, and every post used to write to the guard
+  // store, re-rendering the entire app ~12x/sec. Forward at most every
+  // 200 ms, and only when the value actually changed (rms moved >= 0.02
+  // or speech flipped); a silent room then produces zero store writes
+  // at all. Speech flips share the same 200 ms gate — a chattering VAD
+  // flag in a noisy room no longer re-renders the app on every flip.
   const audioLevelThrottleRef = useRef({ lastMs: 0, lastRms: -1, lastSpeech: false });
 
   const guard = useGuardStore((state) => state.guard);
@@ -166,15 +198,14 @@ export function GuardDashboard() {
         }
         void voiceLock
           .addListener('onAudioLevel', (payload) => {
-            // 6c — throttled: see audioLevelThrottleRef above. A speech flip
-            // propagates immediately (the backdrop reacts to it); a plain
-            // level change only every 200 ms and only if it moved visibly.
             const rms = extractRms(payload);
             const speech = extractIsSpeech(payload, rms);
             const prev = audioLevelThrottleRef.current;
-            const speechChanged = speech !== prev.lastSpeech;
-            const levelChanged = Math.abs(rms - prev.lastRms) >= 0.02;
-            if (speechChanged || (levelChanged && Date.now() - prev.lastMs >= 200)) {
+            // 6c — throttled: see shouldForwardAudioLevel above. A speech
+            // flip propagates at most once per 200 ms (never lost — it
+            // rides the next gated write); a plain level change only
+            // every 200 ms and only if it moved visibly.
+            if (shouldForwardAudioLevel(prev, rms, speech, Date.now())) {
               prev.lastMs = Date.now();
               prev.lastRms = rms;
               prev.lastSpeech = speech;
