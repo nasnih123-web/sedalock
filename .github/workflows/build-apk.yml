@@ -1,7 +1,10 @@
-name: Build debug APK
+name: Build split APKs (per ABI) + Release
 
 on:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -21,8 +24,6 @@ jobs:
         working-directory: apps/client
 
       - name: Build web app
-        env:
-          VITE_API_BASE_URL: https://Nasnih123-sedalock.hf.space
         run: npm run build
         working-directory: apps/client
 
@@ -61,13 +62,67 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v3
 
-      - name: Build debug APK
+      - name: Build split debug APKs
         run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace
         working-directory: apps/client/android
 
-      - name: Upload APK
+      # 6a verification gate: the ABI split must have produced exactly the
+      # four APKs, the desktop binaries must be gone, and each APK must
+      # contain only its own ABI's .so files. Any failure stops the run
+      # before anything is released.
+      - name: Verify split APKs (no desktop binaries, one ABI each)
+        run: |
+          set -euo pipefail
+          cd apps/client/android/app/build/outputs/apk/debug
+          ls -lh app-*-debug.apk
+          for apk in app-arm64-v8a-debug.apk app-armeabi-v7a-debug.apk app-x86-debug.apk app-x86_64-debug.apk; do
+            test -f "$apk" || { echo "MISSING: $apk"; exit 1; }
+            if unzip -l "$apk" | grep -q 'sherpa-onnx/native/'; then
+              echo "FAIL: $apk still contains desktop sherpa-onnx/native binaries"
+              exit 1
+            fi
+          done
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            echo "--- lib/ entries in app-${abi}-debug.apk ---"
+            unzip -l "app-${abi}-debug.apk" | grep 'lib/' || true
+            other_abis=$(unzip -l "app-${abi}-debug.apk" | grep -o 'lib/[^/]*' | sort -u | grep -v "lib/${abi}" || true)
+            if [ -n "$other_abis" ]; then
+              echo "FAIL: app-${abi}-debug.apk contains other ABIs: $other_abis"
+              exit 1
+            fi
+          done
+          echo "OK: 4 split APKs, no desktop binaries, one ABI each."
+
+      - name: Rename APKs for the release
+        run: |
+          mkdir -p release-assets
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            cp "apps/client/android/app/build/outputs/apk/debug/app-${abi}-debug.apk" \
+               "release-assets/sedalock-debug-${abi}.apk"
+          done
+          ls -lh release-assets/
+
+      - name: Create GitHub Release with per-ABI APKs
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: debug-apk-${{ github.run_number }}
+          name: SedaLock debug APKs (run ${{ github.run_number }})
+          prerelease: true
+          generate_release_notes: true
+          body: |
+            Debug APKs, one per processor (ABI). Download the one that matches your phone:
+
+            - **arm64-v8a** (~53 MB) — almost all modern phones, including POCO X5 5G. **This is the one to install.**
+            - **armeabi-v7a** (~40 MB) — older 32-bit phones.
+            - **x86_64** (~62 MB) / **x86** (~61 MB) — emulators and rare Intel phones.
+
+            Built from commit ${{ github.sha }}. Each APK contains only its own ABI's native libraries and no desktop binaries.
+          files: release-assets/sedalock-debug-*.apk
+          fail_on_unmatched_files: true
+
+      - name: Upload APKs as artifacts (backup)
         uses: actions/upload-artifact@v4
         with:
-          name: sedalock-debug-apk
-          path: apps/client/android/app/build/outputs/apk/debug/app-debug.apk
+          name: sedalock-debug-apks-split
+          path: release-assets/sedalock-debug-*.apk
           if-no-files-found: error
