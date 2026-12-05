@@ -9,8 +9,16 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import { App } from '../App';
 import { useAppStore } from '../store/useAppStore';
+import { useAuthStore } from '../store/useAuthStore';
 
 beforeEach(() => {
+  // داشبورد فقط با نشست نشان داده می‌شود: بدون توکن، App صفحهٔ ورود
+  // را نشان می‌دهد (خروج، نشست را پاک می‌کند ولی راه‌اندازی را نه).
+  useAuthStore.getState().setAuth({
+    accessToken: 'access-1',
+    refreshToken: 'refresh-1',
+    phoneOrEmail: 'user@example.test',
+  });
   useAppStore.setState({
     tab: 'guard',
     onboardingDone: true,

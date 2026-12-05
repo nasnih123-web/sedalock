@@ -22,6 +22,12 @@ interface GuardState {
   setLastEvent: (lastEvent: GuardLastEvent | null) => void;
 }
 
+// وضعیت نگهبان، وضعیتِ سطحِ دستگاه است، نه نشست: اثر صدا، دسترسی‌ها
+// و پیکربندی قفل در TrustStore بومی و سیستم‌عامل زندگی می‌کنند. خروج
+// (useAuthStore.logout) فقط توکن‌ها را پاک می‌کند و هرگز این استور را
+// خالی نمی‌کند — پس این استور نه persisted است و نه تابعی برای
+// پاک‌کردن هنگام خروج دارد؛ داشبورد با هر mount، وضعیت تازه را از
+// getGuardStatus می‌خواند.
 export const useGuardStore = create<GuardState>()((set) => ({
   guard: null,
   isListening: false,
