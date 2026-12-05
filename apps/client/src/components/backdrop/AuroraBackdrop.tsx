@@ -1,22 +1,24 @@
-import { Capacitor } from '@capacitor/core';
+import { useGuardStore } from '../../store/useGuardStore';
 import './AuroraBackdrop.css';
 
-export function AuroraBackdrop({ isSpeech }: { isSpeech: boolean }) {
-  // Native (Android WebView): freeze the drift animation. The 24 s
-  // infinite transform keeps the compositor re-rendering the backdrop
-  // every frame, and every Glass surface above it (backdrop-filter blur)
-  // must then re-sample that moving backdrop every frame too — on a
-  // mid-range phone GPU that constant re-compositing is what makes the
-  // whole app feel slow, even on the login screen where nothing else
-  // runs. A static gradient looks the same and is rasterised once.
-  // On the web the animation stays.
-  const isNative = Capacitor.isNativePlatform();
-  const className = [
-    'aurora-backdrop',
-    isSpeech ? 'aurora-backdrop--speech' : '',
-    isNative ? 'aurora-backdrop--static' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-  return <div className={className} data-glisse-backdrop="" aria-hidden="true" />;
+// R2 §1 — the aurora drift animation is part of the original Glisse look
+// and is NOT frozen on native: the d44db534 `aurora-backdrop--static`
+// class (and its CSS rule) were reverted. The animation runs on every
+// platform; only `prefers-reduced-motion` (in the CSS) still stops it.
+//
+// R2 §2 — the speech glow subscribes to the guard store HERE, and only
+// here. App.tsx used to read isSpeech and pass it down as a prop, which
+// re-rendered the whole app tree on every VAD flip. Now only this
+// backdrop re-renders on a speech change. isSpeech drives nothing but
+// this glow — the lock decision lives in the native engine and never
+// depends on React.
+export function AuroraBackdrop() {
+  const isSpeech = useGuardStore((state) => state.isSpeech);
+  return (
+    <div
+      className={isSpeech ? 'aurora-backdrop aurora-backdrop--speech' : 'aurora-backdrop'}
+      data-glisse-backdrop=""
+      aria-hidden="true"
+    />
+  );
 }

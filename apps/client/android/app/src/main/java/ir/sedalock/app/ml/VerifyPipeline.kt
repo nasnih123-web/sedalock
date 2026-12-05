@@ -37,6 +37,13 @@ package ir.sedalock.app.ml
 // تست‌پذیری: هر چهار موتور پشت یک اینترفیس کوچک‌اند؛ کلاس‌های واقعی
 // (SpeakerVerifier، VadGate، AntiSpoof، PersianAsr) آن‌ها را پیاده
 // می‌کنند و تست‌های واحد با موتورهای جعلی ترتیب دروازه‌ها را می‌سنجند.
+//
+// R2 §4 (performance, working tree only, NOT_VERIFIED — no Android SDK
+// in this VM): per-gate timing via [VerifyGateTimings] + [onTiming]
+// (System.nanoTime — pure JVM, so VerifyPipelineTest is unaffected;
+// the pipeline itself calls NO android.util.Log). Gate order,
+// thresholds and fail-closed behaviour are unchanged; the public
+// verify() signature is unchanged.
 
 import android.content.Context
 
@@ -116,6 +123,21 @@ data class VerifyResult(
     val verifyMode: VerifyMode = VerifyMode.ENHANCED,
 )
 
+/**
+ * R2 §4 — per-gate timing for one verify() call, in milliseconds.
+ * -1 means "that gate never ran" (an earlier gate rejected first).
+ * Filled by [VerifyPipeline.verify] and delivered to [VerifyPipeline.onTiming];
+ * the pipeline itself never logs (it must stay unit-testable on the JVM).
+ */
+data class VerifyGateTimings(
+    var rmsMs: Long = -1,
+    var vadMs: Long = -1,
+    var spoofMs: Long = -1,
+    var asrMs: Long = -1,
+    var speakerMs: Long = -1,
+    var totalMs: Long = -1,
+)
+
 class VerifyPipeline(
     private val speaker: SpeakerEngine,
     private val vad: VadEngine,
@@ -124,6 +146,14 @@ class VerifyPipeline(
     /** The exact challenge phrase the user was asked to read. */
     private val expectedPhrase: String,
 ) {
+
+    /**
+     * R2 §4 — optional timing sink, invoked once per verify() with the
+     * result and its per-gate timings. Null by default (unit tests and
+     * any caller that does not care pay nothing but the nanoTime
+     * reads). GuardService sets it to log one summary line per verify.
+     */
+    var onTiming: ((VerifyResult, VerifyGateTimings) -> Unit)? = null
 
     /**
      * Runs the gates in server order over 16 kHz mono float samples.
@@ -151,8 +181,35 @@ class VerifyPipeline(
         threshold: Float,
         mode: VerifyMode = VerifyMode.ENHANCED,
     ): VerifyResult {
+        // R2 §4 — timing wrapper. The gate code below is untouched;
+        // only the wall-clock around it is measured (nanoTime is pure
+        // JVM, so the unit tests keep passing without Android stubs).
+        // -1 in a field means that gate never ran for this segment.
+        val timings = VerifyGateTimings()
+        val startNs = System.nanoTime()
+        val result = verifyInternal(samples, centroid, threshold, mode, timings)
+        timings.totalMs = (System.nanoTime() - startNs) / 1_000_000
+        onTiming?.invoke(result, timings)
+        return result
+    }
+
+    /**
+     * The gates, in server order — identical logic to the old verify()
+     * body; the only additions are the timing assignments around each
+     * engine call. Gate order, thresholds and every early return are
+     * unchanged (see VerifyPipelineTest, which covers each one).
+     */
+    private fun verifyInternal(
+        samples: FloatArray,
+        centroid: FloatArray?,
+        threshold: Float,
+        mode: VerifyMode,
+        timings: VerifyGateTimings,
+    ): VerifyResult {
         // Gate 1a: signal quality — RMS (server: AUDIO_TOO_QUIET).
+        val rmsStartNs = System.nanoTime()
         val rms = AudioUtils.rmsEnergy(samples)
+        timings.rmsMs = (System.nanoTime() - rmsStartNs) / 1_000_000
         if (rms < RMS_MIN) {
             return VerifyResult(
                 outcome = VerifyOutcome.TOO_QUIET,
@@ -175,7 +232,9 @@ class VerifyPipeline(
 
         // Gate 1b: signal quality — VAD speech duration (server:
         // AUDIO_DURATION_INVALID).
+        val vadStartNs = System.nanoTime()
         val duration = vad.speechDurationSeconds(samples)
+        timings.vadMs = (System.nanoTime() - vadStartNs) / 1_000_000
         if (duration < MIN_SPEECH_SECONDS || duration > MAX_SPEECH_SECONDS) {
             return VerifyResult(
                 outcome = VerifyOutcome.DURATION_INVALID,
@@ -201,12 +260,14 @@ class VerifyPipeline(
         // gates stay null in the result — null means "never ran", never
         // "passed". See [VerifyMode] for the security scope of this mode.
         if (mode == VerifyMode.CONVENIENCE) {
-            return verifySpeakerOnly(samples, centroid, threshold, rms, duration)
+            return verifySpeakerOnly(samples, centroid, threshold, rms, duration, timings)
         }
 
         // Gate 2: anti-spoof (server: REJECTED_SPOOF). Any engine failure
         // throws here instead of producing a score — fail closed.
+        val spoofStartNs = System.nanoTime()
         val prob = antiSpoof.bonafideProb(samples)
+        timings.spoofMs = (System.nanoTime() - spoofStartNs) / 1_000_000
         if (prob < SPOOF_MIN_PROB) {
             return VerifyResult(
                 outcome = VerifyOutcome.REJECTED_SPOOF,
@@ -233,7 +294,9 @@ class VerifyPipeline(
         // floors. A bare similarity number is not a hard truth.
         // ASR proves the phrase was SPOKEN, never WHO spoke it — speaker
         // identity is gate 4 only.
+        val asrStartNs = System.nanoTime()
         val transcript = asr.transcribe(samples)
+        timings.asrMs = (System.nanoTime() - asrStartNs) / 1_000_000
         val check = phraseCheck(transcript, expectedPhrase)
         if (!check.passed) {
             return VerifyResult(
@@ -260,7 +323,7 @@ class VerifyPipeline(
             samples, centroid, threshold, rms, duration,
             bonafideProb = prob, transcript = transcript,
             phraseSimilarity = check.similarity, phraseMatched = true,
-            mode = mode,
+            mode = mode, timings = timings,
         )
     }
 
@@ -281,6 +344,7 @@ class VerifyPipeline(
         phraseSimilarity: Float?,
         phraseMatched: Boolean?,
         mode: VerifyMode,
+        timings: VerifyGateTimings,
     ): VerifyResult {
         if (centroid == null) {
             return VerifyResult(
@@ -301,7 +365,9 @@ class VerifyPipeline(
                 verifyMode = mode,
             )
         }
+        val speakerStartNs = System.nanoTime()
         val embedding = speaker.extractEmbedding(samples)
+        timings.speakerMs = (System.nanoTime() - speakerStartNs) / 1_000_000
         val cosine = AudioUtils.cosineSimilarity(embedding, centroid)
         if (cosine < threshold) {
             return VerifyResult(
@@ -348,11 +414,12 @@ class VerifyPipeline(
         threshold: Float,
         rms: Float,
         duration: Float,
+        timings: VerifyGateTimings,
     ): VerifyResult = verifySpeaker(
         samples, centroid, threshold, rms, duration,
         bonafideProb = null, transcript = null,
         phraseSimilarity = null, phraseMatched = null,
-        mode = VerifyMode.CONVENIENCE,
+        mode = VerifyMode.CONVENIENCE, timings = timings,
     )
 
     companion object {

@@ -19,6 +19,14 @@ interface GuardState {
   setListening: (isListening: boolean) => void;
   setSpeech: (isSpeech: boolean) => void;
   setAudioLevel: (audioLevel: number) => void;
+  /**
+   * R2 §2 — one write per audio event: level + speech in a single
+   * `set`, so subscribers are notified once instead of twice (two
+   * separate `setAudioLevel`/`setSpeech` calls used to notify twice and
+   * cause two render passes). The individual setters stay for the
+   * stop path and other single-field writes.
+   */
+  setAudio: (audioLevel: number, isSpeech: boolean) => void;
   setLastEvent: (lastEvent: GuardLastEvent | null) => void;
 }
 
@@ -38,5 +46,6 @@ export const useGuardStore = create<GuardState>()((set) => ({
   setListening: (isListening) => set({ isListening }),
   setSpeech: (isSpeech) => set({ isSpeech }),
   setAudioLevel: (audioLevel) => set({ audioLevel }),
+  setAudio: (audioLevel, isSpeech) => set({ audioLevel, isSpeech }),
   setLastEvent: (lastEvent) => set({ lastEvent }),
 }));

@@ -4,7 +4,11 @@ import { useAppStore } from '../store/useAppStore';
 import type { TabId } from '../store/useAppStore';
 
 export function AppTabBar() {
-  const { tab, setTab } = useAppStore();
+  // R2 §2 — selectors, not a bare `useAppStore()`: the bar only cares
+  // about the active tab, so theme / low-power / sheet writes must not
+  // re-render it.
+  const tab = useAppStore((state) => state.tab);
+  const setTab = useAppStore((state) => state.setTab);
 
   return (
     <div

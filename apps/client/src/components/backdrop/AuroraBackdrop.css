@@ -43,10 +43,3 @@
     animation: none;
   }
 }
-
-/* Native (Android WebView): the drift is frozen — see AuroraBackdrop.tsx.
-   A static backdrop is rasterised once; an animating one forces every
-   backdrop-filter surface above it to re-run its blur every frame. */
-.aurora-backdrop--static::before {
-  animation: none;
-}

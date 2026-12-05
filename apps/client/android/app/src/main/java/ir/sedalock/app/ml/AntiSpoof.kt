@@ -39,6 +39,13 @@ package ir.sedalock.app.ml
 // دامنه: AASIST-L زنده‌بودن در برابر بازپخش/سنتز را زیر همین مدل
 // می‌سنجد؛ این «مقاومت کامل در برابر دیپ‌فیک» نیست و چنین ادعایی
 // در این کد نیست و بدون ارزیابی روی مجموعهٔ جعل نباید اضافه شود.
+//
+// R2 §4 (working tree only, NOT_VERIFIED — no Android SDK in this VM):
+// reused ONNX input buffer (no 258 KB allocation per call) + a
+// session-creation counter that warns if the ORT session is ever
+// created more than once per process. The singleton itself was already
+// correct (double-checked locking); the counter only makes churn
+// visible. Gate logic, thresholds and fail-closed behaviour unchanged.
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
@@ -46,7 +53,9 @@ import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.content.Context
+import android.util.Log
 import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.exp
 
 class AntiSpoof private constructor(context: Context) : AntiSpoofEngine {
@@ -57,6 +66,16 @@ class AntiSpoof private constructor(context: Context) : AntiSpoofEngine {
 
     /** Fixed input length the model expects (64600 unless the graph says otherwise). */
     val expectedLen: Int
+
+    /**
+     * R2 §4 — reused AASIST input buffer (expectedLen floats ≈ 258 KB).
+     * Allocated once in init; bonafideProb() is @Synchronized, so reuse
+     * is safe, and the tensor is created + run inside the same call
+     * (FloatBuffer.wrap + session.run read the buffer synchronously
+     * before bonafideProb returns). Previously every call allocated a
+     * fresh 64,600-float array.
+     */
+    private val inputBuffer: FloatArray
 
     init {
         val modelFile = ModelManager.get(context).antiSpoofFile()
@@ -86,6 +105,7 @@ class AntiSpoof private constructor(context: Context) : AntiSpoofEngine {
             )
         }
         expectedLen = readExpectedLenOrDefault()
+        inputBuffer = FloatArray(expectedLen)
     }
 
     /**
@@ -96,13 +116,16 @@ class AntiSpoof private constructor(context: Context) : AntiSpoofEngine {
      */
     @Synchronized
     override fun bonafideProb(samples: FloatArray): Float {
-        val x = FloatArray(expectedLen) { i ->
-            if (i < samples.size) samples[i] else 0f
-        }
+        // R2 §4 — fill the reused buffer instead of allocating a new
+        // FloatArray(expectedLen) per call: copy the head, zero the
+        // tail (a previous longer sample must not leak into this one).
+        val n = minOf(samples.size, expectedLen)
+        samples.copyInto(inputBuffer, destinationOffset = 0, startIndex = 0, endIndex = n)
+        inputBuffer.fill(0f, fromIndex = n, toIndex = expectedLen)
         try {
             val inputTensor = OnnxTensor.createTensor(
                 env,
-                FloatBuffer.wrap(x),
+                FloatBuffer.wrap(inputBuffer),
                 longArrayOf(1, expectedLen.toLong()),
             )
             inputTensor.use { tensor ->
@@ -167,12 +190,33 @@ class AntiSpoof private constructor(context: Context) : AntiSpoofEngine {
         /** 64600 samples ≈ 4.04 s at 16 kHz (backend DEFAULT_EXPECTED_LEN). */
         const val DEFAULT_EXPECTED_LEN = 64600
 
+        private const val TAG = "SedaLockAntiSpoof"
+
+        /**
+         * R2 §4 — how many AntiSpoof instances (i.e. ORT sessions) this
+         * process has ever created. The singleton should keep this at 1;
+         * a count above 1 is logged as a warning so session churn
+         * (close() + re-get()) is visible instead of silent.
+         */
+        private val creations = AtomicInteger(0)
+
         @Volatile
         private var instance: AntiSpoof? = null
 
         fun get(context: Context): AntiSpoof =
             instance ?: synchronized(this) {
-                instance ?: AntiSpoof(context).also { instance = it }
+                instance ?: AntiSpoof(context).also {
+                    instance = it
+                    val n = creations.incrementAndGet()
+                    if (n > 1) {
+                        Log.w(
+                            TAG,
+                            "AntiSpoof session created $n times in this " +
+                                "process — sessions should be created once " +
+                                "and reused; check for close()/re-get churn",
+                        )
+                    }
+                }
             }
 
         /**

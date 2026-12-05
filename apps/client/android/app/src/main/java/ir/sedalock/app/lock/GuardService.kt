@@ -55,6 +55,14 @@ package ir.sedalock.app.lock
 //   - AudioUtils.SAMPLE_RATE == 16000, pcm16ToFloat, rmsEnergy.
 //   - Speaker cosine threshold default 0.65 (VerifyPipeline
 //     DEFAULT_SPEAKER_THRESHOLD); the live value comes from TrustStore.
+//
+// R2 §4 (performance, working tree only, NOT_VERIFIED — no Android SDK
+// in this VM): bounded verify queue (capacity 2, drop-oldest, never
+// blocks the recorder), 30 s segment expiry, busy-flag single-pipeline
+// guard, stop-epoch + queue purge on stop, allocation-free capture loop
+// (reused float scratch buffer; only speech chunks are copied), and a
+// per-verify timing summary line. Gate order, thresholds and
+// fail-closed behaviour are unchanged.
 
 import android.Manifest
 import android.app.Notification
@@ -86,9 +94,13 @@ import ir.sedalock.app.ml.ModelManager
 import ir.sedalock.app.ml.VerifyOutcome
 import ir.sedalock.app.ml.VerifyPipeline
 import ir.sedalock.app.ml.VerifyResult
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionHandler
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.sqrt
 
 /**
  * In-process bus for guard events. Worker C's VoiceLock plugin
@@ -145,7 +157,73 @@ object GuardEventBus {
 class GuardService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var verifyExecutor: ExecutorService? = null
+
+    /**
+     * R2 §4 — verify executor: ONE worker thread (never two verify
+     * pipelines concurrently) with a BOUNDED queue. When the queue is
+     * full the OLDEST queued segment is dropped (never block the
+     * recorder thread) — see [dropOldestHandler]. Drops are counted
+     * and logged; the counters are diagnostics only, never gate input.
+     */
+    private var verifyExecutor: ThreadPoolExecutor? = null
+
+    /** Segments dropped because the verify queue was full (oldest-first). */
+    private val droppedQueueSegments = AtomicInteger(0)
+    /** Segments dropped because they waited longer than MAX_SEGMENT_AGE_MS. */
+    private val droppedExpiredSegments = AtomicInteger(0)
+    /** Segments dropped because they were queued before a guard stop. */
+    private val droppedStaleSegments = AtomicInteger(0)
+    /** Queued segments cleared by a guard stop. */
+    private val droppedOnStopSegments = AtomicInteger(0)
+    /** Second-pipeline attempts suppressed by the busy flag (expect 0). */
+    private val duplicateVerifySuppressed = AtomicInteger(0)
+
+    /**
+     * R2 §4 — busy flag: at most one verify pipeline runs at a time.
+     * The single-thread executor already serializes, but the flag is a
+     * defense-in-depth invariant: even if the executor is ever
+     * reconfigured, a second trigger can never start a duplicate
+     * pipeline. Set/cleared only inside [verifySegment].
+     */
+    private val verifyBusy = AtomicBoolean(false)
+
+    /**
+     * R2 §4 — stop epoch. Bumped on every [stopListening]; each queued
+     * segment records the epoch at submit time, and [verifySegment]
+     * drops anything from an older epoch, so no segment queued before
+     * a stop can ever run the gates (or lock) after it.
+     */
+    private val segmentEpoch = AtomicInteger(0)
+
+    /**
+     * R2 §4 — rejection handler for the bounded verify queue. Runs on
+     * the submitting (capture) thread, never blocks it: poll the oldest
+     * queued segment and offer the new task in its place. If the
+     * executor is shut down, the segment is counted as dropped.
+     */
+    private val dropOldestHandler = RejectedExecutionHandler { task, executor ->
+        if (executor.isShutdown) {
+            droppedQueueSegments.incrementAndGet()
+            return@RejectedExecutionHandler
+        }
+        val dropped = executor.queue.poll()
+        if (dropped != null) {
+            val total = droppedQueueSegments.incrementAndGet()
+            Log.w(
+                TAG,
+                "Verify queue full (capacity=$VERIFY_QUEUE_CAPACITY) — " +
+                    "dropped oldest queued segment (total dropped=$total)",
+            )
+        }
+        if (!executor.queue.offer(task)) {
+            val total = droppedQueueSegments.incrementAndGet()
+            Log.w(
+                TAG,
+                "Verify queue still full — dropped new segment " +
+                    "(total dropped=$total)",
+            )
+        }
+    }
 
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -159,7 +237,11 @@ class GuardService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        verifyExecutor = Executors.newSingleThreadExecutor()
+        verifyExecutor = ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS,
+            LinkedBlockingQueue(VERIFY_QUEUE_CAPACITY),
+            dropOldestHandler,
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -342,6 +424,24 @@ class GuardService : Service() {
         listening = false
         isRunningFlag.set(false)
         // NOTE: the armed flag is NOT cleared here — see ACTION_STOP.
+        // R2 §4 — stop means stop: no segment queued before this stop
+        // may run the gates afterwards. Bump the epoch (verifySegment
+        // drops anything from an older epoch) and drain the pending
+        // queue so the executor does not chew through a stale backlog
+        // after the mic is off. A verify already running is NOT
+        // interrupted mid-run (interrupting native ONNX inference is
+        // unsafe); it finishes, but handleVerifyResult discards its
+        // result because listening is false — a stale PASS can never
+        // lock after a stop.
+        segmentEpoch.incrementAndGet()
+        verifyExecutor?.let { executor ->
+            val pending = executor.queue.size
+            if (pending > 0) {
+                executor.queue.clear()
+                droppedOnStopSegments.addAndGet(pending)
+                Log.i(TAG, "Guard stopped — cleared $pending queued segment(s)")
+            }
+        }
         stopCapture()
         releaseWakeLock()
     }
@@ -513,6 +613,16 @@ class GuardService : Service() {
      */
     private fun captureLoop(recorder: AudioRecord) {
         val chunk = ShortArray(CHUNK_SAMPLES)
+        // R2 §4 — reused scratch buffer: the PCM16 -> float conversion
+        // and the RMS run in place over this buffer, so a silence chunk
+        // allocates NOTHING (previously every 100 ms chunk allocated a
+        // ShortArray copy AND a FloatArray). Only chunks that actually
+        // join a segment are copied (floatChunk.copyOf(read)) — a stored
+        // chunk must own its samples, the scratch buffer is overwritten
+        // on the next read. RMS here is the same formula as
+        // AudioUtils.rmsEnergy (sqrt of mean of squares, double
+        // precision), so the speech threshold sees identical values.
+        val floatChunk = FloatArray(CHUNK_SAMPLES)
         val segment = ArrayList<FloatArray>()
         var segmentSamples = 0
         var speechSamples = 0
@@ -533,19 +643,29 @@ class GuardService : Service() {
                 break
             }
             if (read == 0) continue
-            val floats = AudioUtils.pcm16ToFloat(chunk.copyOf(read))
-            val rms = AudioUtils.rmsEnergy(floats)
+            for (i in 0 until read) {
+                floatChunk[i] = chunk[i] / 32768f
+            }
+            var sumSq = 0.0
+            for (i in 0 until read) {
+                val v = floatChunk[i].toDouble()
+                sumSq += v * v
+            }
+            val rms = sqrt(sumSq / read).toFloat()
             val isSpeech = rms >= SPEECH_RMS_THRESHOLD
             val now = SystemClock.elapsedRealtime()
             if (now - lastLevelPostMs >= AUDIO_LEVEL_INTERVAL_MS) {
                 lastLevelPostMs = now
+                // R2 §4 — the level path is unchanged and stays cheap:
+                // in-place conversion + inline RMS, no allocation, no
+                // queue/busy-flag work on this path.
                 GuardEventBus.postAudioLevel(rms, isSpeech)
             }
             val chunkDurationMs = read * 1000L / AudioUtils.SAMPLE_RATE
             if (isSpeech) {
-                segment.add(floats)
-                segmentSamples += floats.size
-                speechSamples += floats.size
+                segment.add(floatChunk.copyOf(read))
+                segmentSamples += read
+                speechSamples += read
                 silenceMs = 0L
                 if (segmentSamples >= MAX_SEGMENT_SAMPLES) {
                     submitSegment(segment, speechSamples)
@@ -572,6 +692,19 @@ class GuardService : Service() {
         }
     }
 
+    /**
+     * R2 §4 — one queued segment: the samples plus the enqueue time
+     * and the stop epoch at submit time. The epoch lets verifySegment
+     * drop anything queued before a guard stop; the timestamp lets it
+     * drop anything that waited too long (a burst backlog must not run
+     * stale audio through the gates).
+     */
+    private data class QueuedSegment(
+        val samples: FloatArray,
+        val enqueuedAtMs: Long,
+        val epoch: Int,
+    )
+
     private fun submitSegment(chunks: List<FloatArray>, speechSamples: Int) {
         if (speechSamples < MIN_SPEECH_SAMPLES) return
         val total = chunks.sumOf { it.size }
@@ -581,7 +714,24 @@ class GuardService : Service() {
             chunk.copyInto(samples, pos)
             pos += chunk.size
         }
-        verifyExecutor?.execute { verifySegment(samples) }
+        // One contiguous copy per segment is unavoidable: the pipeline
+        // takes a single FloatArray. Everything before this point is
+        // allocation-free except the speech chunks themselves.
+        val executor = verifyExecutor
+        if (executor == null || executor.isShutdown) {
+            droppedQueueSegments.incrementAndGet()
+            Log.w(TAG, "Verify executor unavailable — segment dropped")
+            return
+        }
+        val queued = QueuedSegment(
+            samples = samples,
+            enqueuedAtMs = SystemClock.elapsedRealtime(),
+            epoch = segmentEpoch.get(),
+        )
+        // Bounded queue: when full, dropOldestHandler drops the oldest
+        // queued segment on this (capture) thread — the recorder is
+        // never blocked waiting for inference.
+        executor.execute { verifySegment(queued) }
     }
 
     private fun handleCaptureError() {
@@ -598,7 +748,51 @@ class GuardService : Service() {
     // Verification (runs on the single verify executor thread)
     // ------------------------------------------------------------------
 
-    private fun verifySegment(samples: FloatArray) {
+    /**
+     * R2 §4 — verify gatekeeper (runs on the single verify executor
+     * thread). Drops, in order, segments that arrived after a stop,
+     * segments older than MAX_SEGMENT_AGE_MS, and any second pipeline
+     * while one is already running. Only a fresh, in-epoch segment
+     * reaches [verifySegmentNow]. None of these drops can change a
+     * lock decision: a dropped segment simply never produces a result.
+     */
+    private fun verifySegment(queued: QueuedSegment) {
+        if (!listening) {
+            droppedStaleSegments.incrementAndGet()
+            return
+        }
+        if (queued.epoch != segmentEpoch.get()) {
+            droppedStaleSegments.incrementAndGet()
+            Log.i(TAG, "Dropping stale segment (queued before guard stop)")
+            return
+        }
+        val ageMs = SystemClock.elapsedRealtime() - queued.enqueuedAtMs
+        if (ageMs > MAX_SEGMENT_AGE_MS) {
+            val total = droppedExpiredSegments.incrementAndGet()
+            Log.w(
+                TAG,
+                "Dropping expired segment (age=${ageMs}ms > " +
+                    "${MAX_SEGMENT_AGE_MS}ms; total expired=$total)",
+            )
+            return
+        }
+        if (!verifyBusy.compareAndSet(false, true)) {
+            val total = duplicateVerifySuppressed.incrementAndGet()
+            Log.w(
+                TAG,
+                "Duplicate verify suppressed — a pipeline is already " +
+                    "running (total suppressed=$total)",
+            )
+            return
+        }
+        try {
+            verifySegmentNow(queued.samples)
+        } finally {
+            verifyBusy.set(false)
+        }
+    }
+
+    private fun verifySegmentNow(samples: FloatArray) {
         val appContext = applicationContext
         val config = try {
             TrustStore.getGuardConfig(appContext)
@@ -627,6 +821,18 @@ class GuardService : Service() {
             // next segment retries. Never a lock, never a fake PASS.
             Log.e(TAG, "VerifyPipeline unavailable", e)
             return
+        }
+        // R2 §4 — per-gate timing, one summary line per verify (the
+        // listener is null in unit tests, so the pipeline stays
+        // android-free and VerifyPipelineTest is unaffected).
+        pipeline.onTiming = { result, timings ->
+            Log.i(
+                TAG,
+                "verify outcome=${result.outcome} mode=${result.verifyMode} " +
+                    "total=${timings.totalMs}ms rms=${timings.rmsMs}ms " +
+                    "vad=${timings.vadMs}ms spoof=${timings.spoofMs}ms " +
+                    "asr=${timings.asrMs}ms speaker=${timings.speakerMs}ms",
+            )
         }
         val result = try {
             pipeline.verify(samples, centroid, config.similarityThreshold)
@@ -786,6 +992,23 @@ class GuardService : Service() {
         private const val SPEECH_RMS_THRESHOLD = 0.02f
         /** Minimum interval between onAudioLevel posts (TS: 80 ms). */
         private const val AUDIO_LEVEL_INTERVAL_MS = 80L
+
+        /**
+         * R2 §4 — max segments waiting for verification, excluding the
+         * one currently running. 2 is enough for the normal cadence
+         * (one segment per speech burst) while bounding the backlog to
+         * ~2 verifies; anything beyond that is older audio the user has
+         * already moved past, and drop-oldest keeps the freshest.
+         */
+        private const val VERIFY_QUEUE_CAPACITY = 2
+
+        /**
+         * R2 §4 — max age of a queued segment. A segment that waited
+         * longer than this is stale audio (the speaker has finished and
+         * moved on) and is dropped before inference instead of running
+         * a burst backlog through the gates.
+         */
+        private const val MAX_SEGMENT_AGE_MS = 30_000L
 
         private val isRunningFlag = AtomicBoolean(false)
 

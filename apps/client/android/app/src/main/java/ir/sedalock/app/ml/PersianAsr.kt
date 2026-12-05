@@ -31,11 +31,13 @@ package ir.sedalock.app.ml
 // رشتهٔ جعلی برنمی‌گرداند.
 
 import android.content.Context
+import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import java.util.concurrent.atomic.AtomicInteger
 
 class PersianAsr private constructor(context: Context) : AsrEngine {
 
@@ -110,12 +112,37 @@ class PersianAsr private constructor(context: Context) : AsrEngine {
     }
 
     companion object {
+        private const val TAG = "SedaLockAsr"
+
+        /**
+         * R2 §4 — how many PersianAsr instances (i.e. Whisper
+         * OfflineRecognizer sessions) this process has ever created.
+         * The singleton should keep this at 1; a count above 1 is
+         * logged as a warning so session churn (close() + re-get())
+         * is visible instead of silent. transcribe() still creates one
+         * OfflineStream per call — that is required by sherpa (streams
+         * are single-use inference state) and is released in a finally;
+         * the recognizer/session itself is created once and reused.
+         */
+        private val creations = AtomicInteger(0)
+
         @Volatile
         private var instance: PersianAsr? = null
 
         fun get(context: Context): PersianAsr =
             instance ?: synchronized(this) {
-                instance ?: PersianAsr(context).also { instance = it }
+                instance ?: PersianAsr(context).also {
+                    instance = it
+                    val n = creations.incrementAndGet()
+                    if (n > 1) {
+                        Log.w(
+                            TAG,
+                            "PersianAsr session created $n times in this " +
+                                "process — sessions should be created once " +
+                                "and reused; check for close()/re-get churn",
+                        )
+                    }
+                }
             }
     }
 }

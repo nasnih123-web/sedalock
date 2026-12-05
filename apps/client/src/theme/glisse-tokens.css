@@ -84,27 +84,3 @@
   flex: 1 1 0;
   width: auto;
 }
-
-/* Native (Android WebView) — cheaper glass.
-   Every Glass surface runs a backdrop blur over the backdrop; on a
-   mid-range phone GPU a 16px blur is the most expensive fragment work on
-   the screen, and it is re-run whenever the backdrop changes. Halving the
-   radius roughly halves that cost while keeping the frosted look. Clear
-   glass (0.5px) is already cheap and is untouched. */
-[data-native] .lg-glass[data-variant="regular"] {
-  --lg-blur: 8px;
-}
-[data-native] {
-  --lg-blur: 12px;
-}
-
-/* Low-power glass (the Settings toggle, data-glisse-refraction="off"):
-   drop the backdrop blur entirely. The translucent fill stays, so cards
-   remain readable, but the GPU no longer samples the backdrop at all.
-   This is the fastest mode; it is the default on native. The refraction
-   lens fitting is already skipped by glisse itself when this attribute
-   is off — this rule only adds the blur, which glisse leaves in place. */
-[data-glisse-refraction="off"] .lg-glass {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}

@@ -1,12 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Glass, Menu, Toolbar, ToolbarTitle } from 'glisse';
 import { Mic } from 'lucide-react';
 import { isNative, voiceLock } from '../bridge/voiceLockPlugin';
+import { LazyFallback } from '../components/LazyFallback';
+import { createAudioLevelGate } from '../lib/audioLevelGate';
+import type { AudioLevelGate } from '../lib/audioLevelGate';
 import { useAppStore } from '../store/useAppStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { useGuardStore } from '../store/useGuardStore';
-import { SafeTestModal } from './SafeTestModal';
-import { AuditLogSheet } from './AuditLogSheet';
+
+// R2 §3 — the two overlays are split out of the initial bundle and load
+// on first use. They stay mounted after the first open: unmounting on
+// close would cut the close animation and drop their local state
+// (audit rows, test mode) on every close/reopen.
+const SafeTestModal = lazy(() =>
+  import('./SafeTestModal').then((module) => ({ default: module.SafeTestModal })),
+);
+const AuditLogSheet = lazy(() =>
+  import('./AuditLogSheet').then((module) => ({ default: module.AuditLogSheet })),
+);
+
+// Re-exported so the existing throttle tests keep importing from here;
+// the implementation lives in lib/audioLevelGate.ts.
+export { shouldForwardAudioLevel } from '../lib/audioLevelGate';
+export type { AudioLevelThrottleState } from '../lib/audioLevelGate';
 
 function extractRms(payload: unknown): number {
   if (typeof payload === 'number') {
@@ -38,38 +55,6 @@ function extractIsSpeech(payload: unknown, rms: number): boolean {
     }
   }
   return rms > 0.02;
-}
-
-export interface AudioLevelThrottleState {
-  lastMs: number;
-  lastRms: number;
-  lastSpeech: boolean;
-}
-
-/**
- * 6c throttle decision (pure, tested): forward a native audio-level post
- * to the guard store at most once per 200 ms, and only when something
- * actually changed (rms moved >= 0.02 or the speech flag flipped).
- *
- * The speech flip MUST respect the same 200 ms gate as the level. The
- * earlier version let a flip through immediately, and in a noisy room
- * the VAD flag chatters around the threshold — each flip re-rendered
- * the whole app, up to ~12x/sec, defeating the throttle. A flip is
- * never lost: prev.lastSpeech only updates on a forwarded write, so a
- * flip that arrives inside the window is carried by the next gated
- * write, at most 200 ms later. The first flip is immediate (lastMs
- * starts at 0). isSpeech only drives the backdrop glow — never the lock
- * decision, which is native — so a <=200 ms delay is harmless.
- */
-export function shouldForwardAudioLevel(
-  prev: AudioLevelThrottleState,
-  rms: number,
-  speech: boolean,
-  nowMs: number,
-): boolean {
-  const speechChanged = speech !== prev.lastSpeech;
-  const levelChanged = Math.abs(rms - prev.lastRms) >= 0.02;
-  return (speechChanged || levelChanged) && nowMs - prev.lastMs >= 200;
 }
 
 function startedOk(value: unknown): boolean {
@@ -127,25 +112,52 @@ export function GuardDashboard() {
   const [safeTestOpen, setSafeTestOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
   const [guardErrorFa, setGuardErrorFa] = useState('');
+  // R2 §3 — mount-on-first-open flags for the lazy overlays (see the
+  // lazy() calls above): the chunk loads on first open, and the
+  // component then stays mounted so close animations and local state
+  // survive a close/reopen.
+  const [safeTestMounted, setSafeTestMounted] = useState(false);
+  const [auditMounted, setAuditMounted] = useState(false);
+  useEffect(() => {
+    if (safeTestOpen) {
+      setSafeTestMounted(true);
+    }
+  }, [safeTestOpen]);
+  useEffect(() => {
+    if (auditOpen) {
+      setAuditMounted(true);
+    }
+  }, [auditOpen]);
   const unsubscribersRef = useRef<Array<() => void>>([]);
-  // 6c — throttle for the onAudioLevel listener (see toggleGuard below
-  // and shouldForwardAudioLevel above): the native guard posts a level
-  // ~12x/sec while listening, and every post used to write to the guard
-  // store, re-rendering the entire app ~12x/sec. Forward at most every
-  // 200 ms, and only when the value actually changed (rms moved >= 0.02
-  // or speech flipped); a silent room then produces zero store writes
-  // at all. Speech flips share the same 200 ms gate — a chattering VAD
-  // flag in a noisy room no longer re-renders the app on every flip.
-  const audioLevelThrottleRef = useRef({ lastMs: 0, lastRms: -1, lastSpeech: false });
+  // R2 §2 — the onAudioLevel gate (see lib/audioLevelGate.ts): the native
+  // guard posts a level ~12x/sec while listening, and every post used to
+  // write to the guard store, re-rendering the entire app ~12x/sec.
+  // The gate forwards at most one write per 200 ms, only when something
+  // actually changed, and a speech flip inside the window is queued in a
+  // real pending slot and delivered at the first allowed moment — never
+  // dropped, even if the stream then goes quiet. The single forwarded
+  // write carries level + speech together (setAudio, one store write).
+  const audioGateRef = useRef<AudioLevelGate | null>(null);
 
   const guard = useGuardStore((state) => state.guard);
   const isListening = useGuardStore((state) => state.isListening);
   const lastEvent = useGuardStore((state) => state.lastEvent);
   const setGuard = useGuardStore((state) => state.setGuard);
   const setListening = useGuardStore((state) => state.setListening);
-  const setAudioLevel = useGuardStore((state) => state.setAudioLevel);
-  const setSpeech = useGuardStore((state) => state.setSpeech);
+  const setAudio = useGuardStore((state) => state.setAudio);
   const setLastEvent = useGuardStore((state) => state.setLastEvent);
+
+  // Lazily created on first use (the onAudioLevel listener): the gate's
+  // callback closes over the stable `setAudio` setter, so one gate per
+  // mounted dashboard is enough, and it never goes stale.
+  const getAudioGate = () => {
+    if (audioGateRef.current === null) {
+      audioGateRef.current = createAudioLevelGate((forward) => {
+        setAudio(forward.rms, forward.speech);
+      });
+    }
+    return audioGateRef.current;
+  };
 
   const deviceId = useAuthStore((state) => state.deviceId);
   const deviceName = useAuthStore((state) => state.deviceName);
@@ -157,6 +169,12 @@ export function GuardDashboard() {
       unsubscribe();
     }
     unsubscribersRef.current = [];
+    // No listener, no pending audio: a queued speech flip must not be
+    // delivered after the guard stopped (it would light the glow for a
+    // guard that is off), and the throttle baseline resets so a fresh
+    // start forwards immediately.
+    audioGateRef.current?.cancel();
+    audioGateRef.current?.reset();
   }, []);
 
   useEffect(() => {
@@ -200,18 +218,10 @@ export function GuardDashboard() {
           .addListener('onAudioLevel', (payload) => {
             const rms = extractRms(payload);
             const speech = extractIsSpeech(payload, rms);
-            const prev = audioLevelThrottleRef.current;
-            // 6c — throttled: see shouldForwardAudioLevel above. A speech
-            // flip propagates at most once per 200 ms (never lost — it
-            // rides the next gated write); a plain level change only
-            // every 200 ms and only if it moved visibly.
-            if (shouldForwardAudioLevel(prev, rms, speech, Date.now())) {
-              prev.lastMs = Date.now();
-              prev.lastRms = rms;
-              prev.lastSpeech = speech;
-              setAudioLevel(rms);
-              setSpeech(speech);
-            }
+            // R2 §2 — one gate call per post: at most one store write per
+            // 200 ms, level + speech together, a flip inside the window
+            // queued and delivered at the first allowed moment.
+            getAudioGate().post(rms, speech);
           })
           .then((handle) => {
             unsubscribersRef.current.push(() => {
@@ -247,14 +257,12 @@ export function GuardDashboard() {
           setGuardErrorFa('توقف نگهبان با خطا روبه‌رو شد.');
         } else {
           unsubscribeAll();
-          setAudioLevel(0);
-          setSpeech(false);
+          setAudio(0, false);
         }
       } else if (result.stopped) {
         unsubscribeAll();
         setListening(false);
-        setAudioLevel(0);
-        setSpeech(false);
+        setAudio(0, false);
       } else {
         setGuardErrorFa('توقف نگهبان با خطا روبه‌رو شد.');
       }
@@ -373,8 +381,16 @@ export function GuardDashboard() {
         </Button>
       </div>
 
-      <SafeTestModal open={safeTestOpen} onOpenChange={setSafeTestOpen} />
-      <AuditLogSheet open={auditOpen} onOpenChange={setAuditOpen} />
+      {safeTestMounted && (
+        <Suspense fallback={<LazyFallback />}>
+          <SafeTestModal open={safeTestOpen} onOpenChange={setSafeTestOpen} />
+        </Suspense>
+      )}
+      {auditMounted && (
+        <Suspense fallback={<LazyFallback />}>
+          <AuditLogSheet open={auditOpen} onOpenChange={setAuditOpen} />
+        </Suspense>
+      )}
     </div>
   );
 }

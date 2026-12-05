@@ -1,22 +1,55 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
 import { AppTabBar } from './components/AppTabBar';
 import { AuroraBackdrop } from './components/backdrop/AuroraBackdrop';
+import { LazyFallback } from './components/LazyFallback';
 import { GuardDashboard } from './screens/GuardDashboard';
 import { OnboardingWizard } from './screens/OnboardingWizard';
-import { RemoteLockPortal } from './screens/RemoteLockPortal';
-import { SecuritySettings } from './screens/SecuritySettings';
-import { VoiceEnrollment } from './screens/VoiceEnrollment';
 import { useAppStore } from './store/useAppStore';
 import { useAuthStore } from './store/useAuthStore';
-import { useGuardStore } from './store/useGuardStore';
 import { ensureDeviceRegistered } from './lib/deviceRegistration';
 
+// R2 §3 — these screens are NOT in the initial JS bundle; each loads on
+// first use. RemoteLockPortal / SecuritySettings render only when their
+// tab is active, so plain lazy() is enough for them. VoiceEnrollment is
+// a Sheet that used to stay mounted while closed: it mounts on first
+// open and then stays mounted (see enrollmentMounted below), so the
+// chunk loads on first open and the close animation + enrollment
+// progress survive a close/reopen.
+const RemoteLockPortal = lazy(() =>
+  import('./screens/RemoteLockPortal').then((module) => ({ default: module.RemoteLockPortal })),
+);
+const SecuritySettings = lazy(() =>
+  import('./screens/SecuritySettings').then((module) => ({ default: module.SecuritySettings })),
+);
+const VoiceEnrollment = lazy(() =>
+  import('./screens/VoiceEnrollment').then((module) => ({ default: module.VoiceEnrollment })),
+);
+
 export function App() {
-  const { theme, lowPowerGlass, tab, onboardingDone, enrollmentSheetOpen, setTab, setEnrollmentSheetOpen } =
-    useAppStore();
+  // R2 §2 — one Zustand selector per field: the old bare `useAppStore()`
+  // subscribed this component to the WHOLE store, so every store write
+  // (theme, tab, enrollment sheet, …) re-rendered the entire app tree.
+  // Each selector below re-renders App only when its own field changes.
+  // isSpeech is deliberately NOT read here any more — AuroraBackdrop
+  // subscribes to it itself, so a VAD flip re-renders only the backdrop.
+  const theme = useAppStore((state) => state.theme);
+  const lowPowerGlass = useAppStore((state) => state.lowPowerGlass);
+  const tab = useAppStore((state) => state.tab);
+  const onboardingDone = useAppStore((state) => state.onboardingDone);
+  const enrollmentSheetOpen = useAppStore((state) => state.enrollmentSheetOpen);
+  const setTab = useAppStore((state) => state.setTab);
+  const setEnrollmentSheetOpen = useAppStore((state) => state.setEnrollmentSheetOpen);
   const accessToken = useAuthStore((state) => state.accessToken);
-  const isSpeech = useGuardStore((state) => state.isSpeech);
+
+  // R2 §3 — mount-on-first-open for the lazy enrollment Sheet (see the
+  // lazy() comment above).
+  const [enrollmentMounted, setEnrollmentMounted] = useState(false);
+  useEffect(() => {
+    if (enrollmentSheetOpen) {
+      setEnrollmentMounted(true);
+    }
+  }, [enrollmentSheetOpen]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -74,7 +107,7 @@ export function App() {
   // «فقط ورود» برای کاربر برگشتی کارِ OnboardingWizard است، نه اینجا.
   return (
     <>
-      <AuroraBackdrop isSpeech={isSpeech} />
+      <AuroraBackdrop />
       {!onboardingDone || accessToken === null ? (
         <OnboardingWizard />
       ) : (
@@ -82,20 +115,28 @@ export function App() {
           {tab === 'guard' || tab === 'voice' ? (
             <GuardDashboard />
           ) : tab === 'remote' ? (
-            <RemoteLockPortal />
+            <Suspense fallback={<LazyFallback />}>
+              <RemoteLockPortal />
+            </Suspense>
           ) : (
-            <SecuritySettings />
+            <Suspense fallback={<LazyFallback />}>
+              <SecuritySettings />
+            </Suspense>
           )}
           <AppTabBar />
-          <VoiceEnrollment
-            open={enrollmentSheetOpen}
-            onOpenChange={(open) => {
-              setEnrollmentSheetOpen(open);
-              if (!open && tab === 'voice') {
-                setTab('guard');
-              }
-            }}
-          />
+          {enrollmentMounted && (
+            <Suspense fallback={<LazyFallback />}>
+              <VoiceEnrollment
+                open={enrollmentSheetOpen}
+                onOpenChange={(open) => {
+                  setEnrollmentSheetOpen(open);
+                  if (!open && tab === 'voice') {
+                    setTab('guard');
+                  }
+                }}
+              />
+            </Suspense>
+          )}
         </>
       )}
     </>
