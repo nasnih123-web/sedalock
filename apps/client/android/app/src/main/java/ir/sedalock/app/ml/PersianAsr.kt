@@ -14,8 +14,8 @@ package ir.sedalock.app.ml
 // آینهٔ بک‌اند: apps/backend/app/ml/persian_asr.py
 //   * زبان «fa»، کار transcribe. بک‌اند faster-whisper با
 //     large-v3-turbo (CTranslate2) استفاده می‌کند؛ فایل‌های آن روی
-//     دستگاه قابل‌استفاده نیستند — اینجا نسخهٔ ONNX همان مدل
-//     (large-v3-turbo int8، encoder/decoder جدا + tokens.txt) با
+//     دستگاه قابل‌استفاده نیستند — اینجا نسخهٔ ONNX همان خانواده
+//     (Whisper small int8، encoder/decoder جدا + tokens.txt) با
 //     OfflineRecognizer sherpa اجرا می‌شود.
 //   * توابع متنی پایین فایل (normalizePersianText، digitsToWordsInText،
 //     wordSimilarity) رونوشت دقیق منطق بک‌اند‌اند: یکسان‌سازی ی/ک/ة،

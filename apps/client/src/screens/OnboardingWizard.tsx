@@ -6,6 +6,7 @@ import { ensureDeviceRegistered } from '../lib/deviceRegistration';
 import { useAppStore } from '../store/useAppStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { login, register, type ApiError } from '../api/client';
+import { ForgotPassword } from './ForgotPassword';
 
 type AuthMode = 'login' | 'register';
 
@@ -54,6 +55,7 @@ function permissionLine(label: string, granted: boolean | null): string {
 
 export function OnboardingWizard() {
   const [step, setStep] = useState(1);
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [mode, setMode] = useState<AuthMode>('login');
   const [phoneOrEmail, setPhoneOrEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -72,6 +74,7 @@ export function OnboardingWizard() {
 
   const setAuth = useAuthStore((state) => state.setAuth);
   const storedDisplayName = useAuthStore((state) => state.displayName);
+  const onboardingDone = useAppStore((state) => state.onboardingDone);
   const setOnboardingDone = useAppStore((state) => state.setOnboardingDone);
 
   async function handleAuth() {
@@ -108,7 +111,14 @@ export function OnboardingWizard() {
       if (registration.errorFa !== null) {
         setDeviceTrustErrorFa(registration.errorFa);
       }
-      setStep(2);
+      // کاربرِ برگشتی (خروج کرده و دوباره وارد شده): راه‌اندازی از پیش
+      // انجام شده است — مرحله‌های ۲ تا ۴ را رد نمی‌کنیم، مستقیم به
+      // داشبورد می‌رویم. کاربرِ تازه همچنان از مرحلهٔ ۲ ادامه می‌دهد.
+      if (mode === 'login' && onboardingDone) {
+        setOnboardingDone(true);
+      } else {
+        setStep(2);
+      }
     } catch (error) {
       setAuthErrorFa(errorMessageFa(error));
     } finally {
@@ -152,6 +162,15 @@ export function OnboardingWizard() {
     } finally {
       setBatteryBusy(false);
     }
+  }
+
+  if (showForgotPassword) {
+    return (
+      <ForgotPassword
+        onBack={() => setShowForgotPassword(false)}
+        onDone={() => setShowForgotPassword(false)}
+      />
+    );
   }
 
   return (
@@ -212,6 +231,11 @@ export function OnboardingWizard() {
                 </>
               )}
               {authErrorFa !== '' && <p>{authErrorFa}</p>}
+              {mode === 'login' && (
+                <Button size="lg" onClick={() => setShowForgotPassword(true)}>
+                  رمز عبور را فراموش کرده‌ام
+                </Button>
+              )}
               <Button variant="filled" size="lg" loading={authBusy} onClick={handleAuth}>
                 ورود به سپر صوتی
               </Button>

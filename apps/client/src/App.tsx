@@ -16,7 +16,7 @@ export function App() {
   const { theme, lowPowerGlass, tab, onboardingDone, enrollmentSheetOpen, setTab, setEnrollmentSheetOpen } =
     useAppStore();
   const accessToken = useAuthStore((state) => state.accessToken);
-  const { isSpeech } = useGuardStore();
+  const isSpeech = useGuardStore((state) => state.isSpeech);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -64,10 +64,18 @@ export function App() {
     }
   }, [tab, setEnrollmentSheetOpen]);
 
+  // خروج، راه‌اندازی را به عقب برنمی‌گرداند (دستگاه قبلاً راه‌اندازی
+  // شده و اثر صدا و دسترسی‌ها سر جایشان‌اند) — فقط توکن را پاک
+  // می‌کند. پس نبودِ توکن، حتی با onboardingDone=true، یعنی کاربر
+  // باید دوباره وارد شود: صفحهٔ ورود نشان داده می‌شود، نه داشبوردِ
+  // بی‌نشست. توجه: ویزارد فعلاً همیشه از مرحلهٔ ۱ شروع می‌شود، پس
+  // کاربرِ برگشتی پس از ورود، مرحله‌های ۲ تا ۴ را هم (با یک ضربه در
+  // هر مرحله، چون دسترسی‌ها از پیش داده شده‌اند) رد می‌کند؛ مسیر
+  // «فقط ورود» برای کاربر برگشتی کارِ OnboardingWizard است، نه اینجا.
   return (
     <>
       <AuroraBackdrop isSpeech={isSpeech} />
-      {!onboardingDone ? (
+      {!onboardingDone || accessToken === null ? (
         <OnboardingWizard />
       ) : (
         <>

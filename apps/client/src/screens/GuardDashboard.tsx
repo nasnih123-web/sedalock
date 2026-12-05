@@ -96,6 +96,15 @@ export function GuardDashboard() {
   const [auditOpen, setAuditOpen] = useState(false);
   const [guardErrorFa, setGuardErrorFa] = useState('');
   const unsubscribersRef = useRef<Array<() => void>>([]);
+  // 6c — throttle for the onAudioLevel listener (see toggleGuard below):
+  // the native guard posts a level ~10-12x/sec while listening, and every
+  // post used to write to the guard store. audioLevel is never rendered by
+  // any component and isSpeech only flips the backdrop — but App subscribes
+  // to the WHOLE guard store, so each write re-rendered the entire app
+  // ~12x/sec while listening. Forward at most every 200 ms, and only when
+  // the value actually changed (rms moved >= 0.02 or speech flipped);
+  // a silent room then produces zero store writes at all.
+  const audioLevelThrottleRef = useRef({ lastMs: 0, lastRms: -1, lastSpeech: false });
 
   const guard = useGuardStore((state) => state.guard);
   const isListening = useGuardStore((state) => state.isListening);
@@ -108,8 +117,7 @@ export function GuardDashboard() {
 
   const deviceId = useAuthStore((state) => state.deviceId);
   const deviceName = useAuthStore((state) => state.deviceName);
-  const clearAuth = useAuthStore((state) => state.clearAuth);
-  const setOnboardingDone = useAppStore((state) => state.setOnboardingDone);
+  const logout = useAuthStore((state) => state.logout);
   const setEnrollmentSheetOpen = useAppStore((state) => state.setEnrollmentSheetOpen);
 
   const unsubscribeAll = useCallback(() => {
@@ -158,9 +166,21 @@ export function GuardDashboard() {
         }
         void voiceLock
           .addListener('onAudioLevel', (payload) => {
+            // 6c — throttled: see audioLevelThrottleRef above. A speech flip
+            // propagates immediately (the backdrop reacts to it); a plain
+            // level change only every 200 ms and only if it moved visibly.
             const rms = extractRms(payload);
-            setAudioLevel(rms);
-            setSpeech(extractIsSpeech(payload, rms));
+            const speech = extractIsSpeech(payload, rms);
+            const prev = audioLevelThrottleRef.current;
+            const speechChanged = speech !== prev.lastSpeech;
+            const levelChanged = Math.abs(rms - prev.lastRms) >= 0.02;
+            if (speechChanged || (levelChanged && Date.now() - prev.lastMs >= 200)) {
+              prev.lastMs = Date.now();
+              prev.lastRms = rms;
+              prev.lastSpeech = speech;
+              setAudioLevel(rms);
+              setSpeech(speech);
+            }
           })
           .then((handle) => {
             unsubscribersRef.current.push(() => {
@@ -243,8 +263,12 @@ export function GuardDashboard() {
                 label: 'خروج',
                 destructive: true,
                 onSelect: () => {
-                  clearAuth();
-                  setOnboardingDone(false);
+                  // خروج فقط نشست را پایان می‌دهد (توکن‌ها پاک می‌شوند).
+                  // اثر صدا، ثبت دستگاه و دسترسی‌ها سطح دستگاه‌اند و
+                  // می‌مانند؛ راه‌اندازی هم تکمیل‌شده می‌ماند، پس ورود
+                  // دوباره کاربر را به راه‌اندازی چهارمرحله‌ای
+                  // برنمی‌گرداند.
+                  logout();
                 },
               },
             ]}
@@ -281,6 +305,16 @@ export function GuardDashboard() {
             {guard?.lockMode === 'accessibility' ? 'قفل سریع (دسترس‌پذیری)' : 'قفل سخت (مدیر دستگاه)'}
           </p>
         </Glass>
+        {guard !== null && (
+          <Glass variant="regular" style={{ borderRadius: 16, padding: 16 }}>
+            <p>
+              <strong>اثر صدا: </strong>
+              {guard.hasLocalVoiceprint
+                ? `ثبت شده است — عبارت قفل: «${guard.customPhraseFa}»؛ آن را بگویید تا گوشی قفل شود`
+                : 'ثبت نشده است — از زبانهٔ «اثر صدا» ثبت کنید'}
+            </p>
+          </Glass>
+        )}
         <Glass variant="regular" style={{ borderRadius: 16, padding: 16 }}>
           <p>
             <strong>اتصال از راه دور: </strong>

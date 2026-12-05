@@ -1,6 +1,7 @@
-"""Auth API: register, login, refresh-token rotation."""
+"""Auth API: register, login, refresh-token rotation, password reset."""
 
 import json
+import logging
 import secrets
 import uuid
 
@@ -20,10 +21,23 @@ from app.core.security import (
     verify_password,
 )
 from app.db.models import User
+from app.services.email import send_password_reset_email
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth")
 
 _REFRESH_TTL_SECONDS = settings.refresh_token_expire_days * 24 * 3600
+
+# Password reset: the response is identical whether or not the account
+# exists, so the endpoint never leaks account existence.
+_RESET_TOKEN_TTL_SECONDS = settings.password_reset_token_ttl_seconds
+_RESET_MAX_PER_HOUR = settings.password_reset_max_requests_per_hour
+_RESET_MAX_PER_IP_PER_HOUR = settings.password_reset_max_requests_per_ip_per_hour
+_GENERIC_RESET_MESSAGE = (
+    "اگر حسابی با این ایمیل وجود داشته باشد، "
+    "لینک بازنشانی رمز عبور ارسال شد."
+)
 
 
 class RegisterIn(BaseModel):
@@ -47,6 +61,26 @@ class LogoutIn(BaseModel):
     # only the current access token is denylisted (the refresh family
     # survives until it expires or /logout-all is called).
     refresh_token: str | None = None
+
+
+class RequestResetIn(BaseModel):
+    phone_or_email: str = Field(min_length=1, max_length=255)
+
+
+class ConfirmResetIn(BaseModel):
+    # The code/token from the reset email. Long opaque token; only its
+    # sha256 hash is ever stored (see _RESET_TOKEN_TTL_SECONDS).
+    token: str = Field(min_length=1, max_length=512)
+    # Same minimum-length rule as registration.
+    new_password: str = Field(min_length=8)
+
+
+class MessageOut(BaseModel):
+    message: str
+
+
+class PasswordResetOut(BaseModel):
+    password_reset: bool = True
 
 
 class TokenOut(BaseModel):
@@ -257,3 +291,150 @@ async def logout_all(
     await redis.delete(f"refresh_user_families:{user.id}")
     await _deny_current_access_token(request, redis)
     return {"logged_out": True, "families_revoked": len(families)}
+
+
+# --------------------------------------------------------------------------
+# Password reset (fail-closed, no account-existence leak)
+# --------------------------------------------------------------------------
+
+async def _check_reset_rate_limit(
+    redis, identifier: str, client_host: str | None
+) -> None:
+    """Per-identifier + per-IP limits, checked BEFORE any account lookup
+    so a 429 never reveals whether the account exists."""
+    ident_key = f"pwdreset_limit:{hash_token(identifier.strip().lower())}"
+    count = await redis.incr(ident_key)
+    if count == 1:
+        await redis.expire(ident_key, 3600)
+    if count > _RESET_MAX_PER_HOUR:
+        raise ApiError(
+            429,
+            "RESET_RATE_LIMITED",
+            "درخواست‌های بازنشانی رمز عبور زیاد است؛ یک ساعت دیگر تلاش کنید",
+        )
+    if client_host:
+        ip_key = f"pwdreset_ip_limit:{hash_token(client_host)}"
+        count = await redis.incr(ip_key)
+        if count == 1:
+            await redis.expire(ip_key, 3600)
+        if count > _RESET_MAX_PER_IP_PER_HOUR:
+            raise ApiError(
+                429,
+                "RESET_RATE_LIMITED",
+                "درخواست‌های بازنشانی رمز عبور زیاد است؛ یک ساعت دیگر تلاش کنید",
+            )
+
+
+def _reset_link(token: str) -> str | None:
+    base = settings.app_base_url.rstrip("/") if settings.app_base_url else ""
+    if not base:
+        return None
+    return f"{base}/reset-password?token={token}"
+
+
+async def _revoke_all_refresh_families(redis, user: User) -> int:
+    """Revoke every refresh-token family of a user (used after a reset)."""
+    families = await redis.smembers(f"refresh_user_families:{user.id}")
+    families = list(families or [])
+    for family_id in families:
+        await _revoke_family(redis, family_id, user_id=str(user.id))
+    await redis.delete(f"refresh_user_families:{user.id}")
+    return len(families)
+
+
+@router.post("/request-reset", response_model=MessageOut)
+async def request_reset(
+    body: RequestResetIn,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    redis=Depends(get_redis_dep),
+):
+    """Request a password-reset email.
+
+    Always returns the same generic message -- whether the account
+    exists, whether the identifier is a phone (no email to send to), or
+    whether email is unconfigured. A reset token is issued ONLY when an
+    email account exists AND the email was actually sent: on any send
+    failure the token is discarded immediately (fail closed).
+    """
+    identifier = body.phone_or_email.strip()
+    client_host = request.client.host if request.client else None
+    await _check_reset_rate_limit(redis, identifier, client_host)
+    user = None
+    if "@" in identifier:
+        result = await db.execute(
+            select(User).where(User.phone_or_email == identifier)
+        )
+        user = result.scalar_one_or_none()
+    if user is not None:
+        token = secrets.token_urlsafe(32)
+        token_hash = hash_token(token)
+        # A new request invalidates any outstanding token for this user.
+        old_hash = await redis.get(f"pwdreset_user:{user.id}")
+        if old_hash:
+            await redis.delete(f"pwdreset:{old_hash}")
+        payload = json.dumps({"user_id": str(user.id)})
+        await redis.set(
+            f"pwdreset:{token_hash}", payload, ex=_RESET_TOKEN_TTL_SECONDS
+        )
+        await redis.set(
+            f"pwdreset_user:{user.id}", token_hash, ex=_RESET_TOKEN_TTL_SECONDS
+        )
+        try:
+            await send_password_reset_email(
+                to_email=identifier,
+                reset_code=token,
+                reset_link=_reset_link(token),
+            )
+        except Exception:
+            # Fail closed: the email never went out, so nobody can know
+            # this token -- discard it instead of leaving it usable.
+            await redis.delete(
+                f"pwdreset:{token_hash}", f"pwdreset_user:{user.id}"
+            )
+            logger.exception(
+                "password-reset email failed for user %s; token discarded",
+                user.id,
+            )
+    return MessageOut(message=_GENERIC_RESET_MESSAGE)
+
+
+@router.post("/confirm-reset", response_model=PasswordResetOut)
+async def confirm_reset(
+    body: ConfirmResetIn,
+    db: AsyncSession = Depends(get_db),
+    redis=Depends(get_redis_dep),
+):
+    """Reset the password with a token from the reset email.
+
+    The token is consumed atomically (getdel) so it is single-use, and
+    expires 15 minutes after issue (Redis TTL). On success the new
+    password uses the same Argon2 hashing as registration, and ALL
+    refresh-token families of the user are revoked -- every session is
+    logged out.
+    """
+    token_hash = hash_token(body.token)
+    # Atomic consume: a second attempt with the same token finds nothing.
+    stored_raw = await redis.getdel(f"pwdreset:{token_hash}")
+    if stored_raw is None:
+        raise ApiError(
+            400,
+            "INVALID_RESET_TOKEN",
+            "لینک یا کد بازنشانی نامعتبر یا منقضی شده است",
+        )
+    stored = json.loads(stored_raw)
+    await redis.delete(f"pwdreset_user:{stored['user_id']}")
+    result = await db.execute(
+        select(User).where(User.id == uuid.UUID(stored["user_id"]))
+    )
+    user = result.scalar_one_or_none()
+    if user is None:
+        raise ApiError(
+            400,
+            "INVALID_RESET_TOKEN",
+            "لینک یا کد بازنشانی نامعتبر یا منقضی شده است",
+        )
+    user.password_hash = hash_password(body.new_password)
+    await db.commit()
+    await _revoke_all_refresh_families(redis, user)
+    return PasswordResetOut(password_reset=True)

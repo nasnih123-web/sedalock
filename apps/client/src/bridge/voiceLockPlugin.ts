@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { MODEL_CATALOG, TOTAL_MODEL_DOWNLOAD_BYTES } from '../lib/modelCatalog';
 
 export type LockEngineMode = 'device_admin' | 'accessibility';
 
@@ -28,6 +29,36 @@ export interface FinalizeVoiceprintResult {
   intraSpeakerStd: number;
   sampleCount: number;
   modelVersion: string;
+}
+
+export type ModelFileState = 'ready' | 'partial' | 'missing';
+
+export interface ModelFileStatus {
+  key: string;
+  sizeBytes: number;
+  downloadedBytes: number;
+  state: ModelFileState;
+  sourceUrl: string;
+}
+
+export interface ModelStatusResult {
+  ready: boolean;
+  totalBytes: number;
+  downloadedBytes: number;
+  legacyBytes: number;
+  models: ModelFileStatus[];
+}
+
+export interface ModelDownloadProgress {
+  key: string;
+  fileDownloadedBytes: number;
+  fileTotalBytes: number;
+  overallFraction: number;
+}
+
+export interface ModelDownloadResult {
+  ready: boolean;
+  errorFa?: string;
 }
 
 export type GuardEventType = 'MATCH_LOCKED' | 'REJECTED_SPEAKER' | 'REJECTED_PHRASE' | 'REJECTED_SPOOF' | 'SERVICE_STOPPED';
@@ -80,6 +111,20 @@ export interface VoiceLockPluginContract {
       outcome: string;
     }>;
   }>;
+  /**
+   * Per-model download state from ModelManager (issue 2): one entry per
+   * file with its size, downloaded bytes, state and source URL, plus
+   * the overall totals and the bytes of the superseded Whisper dir.
+   * The web fallback reports the catalog as missing (never ready).
+   */
+  getModelStatus(): Promise<ModelStatusResult>;
+  /**
+   * Downloads (resuming) every missing model with SHA-256 verification.
+   * Progress rides on the 'onModelDownloadProgress' listener; the call
+   * resolves with {ready} (and errorFa when not ready) instead of
+   * rejecting, so the screen can offer resume/retry.
+   */
+  downloadModels(): Promise<ModelDownloadResult>;
   addListener(
     eventName: 'onAudioLevel',
     cb: (data: { rms: number; isSpeech: boolean }) => void,
@@ -87,6 +132,10 @@ export interface VoiceLockPluginContract {
   addListener(
     eventName: 'onGuardEvent',
     cb: (data: { type: GuardEventType; score?: number; transcript?: string }) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'onModelDownloadProgress',
+    cb: (data: ModelDownloadProgress) => void,
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -136,7 +185,7 @@ let guardLoop: GuardLoop | null = null;
 
 type AudioLevelData = { rms: number; isSpeech: boolean };
 type GuardEventData = { type: GuardEventType; score?: number; transcript?: string };
-type ListenerCallback = (data: AudioLevelData | GuardEventData) => void;
+type ListenerCallback = (data: AudioLevelData | GuardEventData | ModelDownloadProgress) => void;
 
 /**
  * Web fallback for the VoiceLock native plugin. It never fakes success:
@@ -148,7 +197,8 @@ class VoiceLockWeb implements VoiceLockPluginContract {
 
   private emit(eventName: 'onAudioLevel', data: AudioLevelData): void;
   private emit(eventName: 'onGuardEvent', data: GuardEventData): void;
-  private emit(eventName: string, data: AudioLevelData | GuardEventData): void {
+  private emit(eventName: 'onModelDownloadProgress', data: ModelDownloadProgress): void;
+  private emit(eventName: string, data: AudioLevelData | GuardEventData | ModelDownloadProgress): void {
     const set = this.listeners.get(eventName);
     if (set) {
       set.forEach((cb) => cb(data));
@@ -383,9 +433,35 @@ class VoiceLockWeb implements VoiceLockPluginContract {
     return { events: [] };
   }
 
+  async getModelStatus(): Promise<ModelStatusResult> {
+    // The browser has no native model directory: report the catalog as
+    // missing so the download screen can still render, and never claim
+    // the models are ready.
+    return {
+      ready: false,
+      totalBytes: TOTAL_MODEL_DOWNLOAD_BYTES,
+      downloadedBytes: 0,
+      legacyBytes: 0,
+      models: Object.values(MODEL_CATALOG).map((entry) => ({
+        key: entry.key,
+        sizeBytes: entry.sizeBytes,
+        downloadedBytes: 0,
+        state: 'missing' as const,
+        sourceUrl: `https://${entry.sourceHost}/`,
+      })),
+    };
+  }
+
+  async downloadModels(): Promise<ModelDownloadResult> {
+    throw new Error('دانلود مدل‌ها در مرورگر وب در دسترس نیست');
+  }
+
   addListener(
-    eventName: 'onAudioLevel' | 'onGuardEvent',
-    cb: ((data: AudioLevelData) => void) | ((data: GuardEventData) => void),
+    eventName: 'onAudioLevel' | 'onGuardEvent' | 'onModelDownloadProgress',
+    cb:
+      | ((data: AudioLevelData) => void)
+      | ((data: GuardEventData) => void)
+      | ((data: ModelDownloadProgress) => void),
   ): Promise<{ remove: () => Promise<void> }> {
     const set = this.listeners.get(eventName) ?? new Set<ListenerCallback>();
     const stored = cb as ListenerCallback;

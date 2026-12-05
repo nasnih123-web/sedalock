@@ -45,3 +45,12 @@ class FCMNotConfigured(ApiError):
             "FCM_UNAVAILABLE",
             "سرویس پیام‌رسانی پیکربندی نشده است",
         )
+
+
+class EmailNotConfigured(ApiError):
+    def __init__(self) -> None:
+        super().__init__(
+            503,
+            "EMAIL_UNAVAILABLE",
+            "سرویس ایمیل پیکربندی نشده است",
+        )

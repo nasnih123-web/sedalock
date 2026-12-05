@@ -11,8 +11,8 @@ package ir.sedalock.app.ml
 //   مدل‌های لازم برای موتور ML روی‌دستگاه را در نخستین اجرا دانلود می‌کند
 //   و با SHA-256 راستی‌آزمایی می‌کند. فایل‌ها در
 //       <filesDir>/models/
-//   قرار می‌گیرند و هرگز داخل APK باندل نمی‌شوند (به‌ویژه Whisper که
-//   حدود ۱ گیگابایت است).
+//   قرار می‌گیرند و هرگز داخل APK باندل نمی‌شوند (به‌ویژه Whisper small که
+//   حدود ۳۷۵ مگابایت است).
 //
 // مدل‌ها (URL و هش‌ها از اسکریپت بک‌اند infra/scripts/fetch_models.sh و
 // کارت‌های منتشرشدهٔ Hugging Face برداشته شده‌اند):
@@ -21,25 +21,37 @@ package ir.sedalock.app.ml
 //   3) AASIST-L       ‏766,114‏ B — هش منتشرشده‌ای ندارد؛ هش زیر همان
 //      هشی است که در MANIFEST.sha256 بک‌اند ثبت شده و فقط برای مقایسهٔ
 //      آینده است
-//   4) Whisper large-v3-turbo int8 (sherpa-ONNX) از ریپوی
-//      CHOCHICHO/twirly-whisper-large-v3-turbo-int8:
-//        encoder.int8.onnx ‏676,517,811‏ B
-//        decoder.int8.onnx ‏361,352,573‏ B
-//        tokens.txt        ‏816,730‏ B
-//      مجموع ≈ ‏1,038,687,114‏ B ≈ ‏0.97 GiB‏.
-//      این ریپو انتخاب شد چون هر سه فایل آن SHA-256 منتشرشده دارند
-//      (در کارت ریپو) و خروجی آن با export-onnx.py رسمی sherpa-onnx
-//      ساخته شده است. ریپوی متعارف sherpa یعنی
-//      csukuangfj/sherpa-onnx-whisper-turbo هش منتشرشدهٔ جداگانه‌ای
-//      برای فایل‌هایش ندارد، پس برای دانلودِ قابل‌راستی‌آزمایی انتخاب
-//      نشد. اگر مالک ریپوی دیگری را ترجیح دهد، فقط ثابت‌های
-//      WHISPER_REPO / WHISPER_*_SHA256 همین فایل عوض می‌شوند.
+//   4) Whisper small int8 (sherpa-ONNX) از ریپوی
+//      csukuangfj/sherpa-onnx-whisper-small:
+//        small-encoder.int8.onnx  112,442,483 B
+//        small-decoder.int8.onnx  262,226,114 B
+//        small-tokens.txt         816,730 B
+//      مجموع Whisper ≈ 375,485,327 B ≈ 375 مگابایت.
+//      هش‌های encoder/decoder از خود فایل‌های دانلودشده از همین
+//      ریپو محاسبه شده‌اند (راستی‌آزمایی مستقیم، 2026-12-05)؛
+//      کارت این ریپو جدول SHA-256 منتشرشده ندارد (برخلاف ریپوی
+//      CHOCHICHO برای turbo). اندازه‌ها با فهرست فایل‌های ریپو
+//      مطابقت دارند. tokens.txt همان توکنایزر چندزبانه است و با
+//      tokens.txt ریپوی turbo بایت‌به‌بایت یکی است، پس هش آن هم
+//      همان است. برای اینکه جفت URL+هش تغییرناپذیر بماند، URLها به
+//      کامیت 8f3c18b358db4d1f2fc1eae49d75cd20989e4309 پین شده‌اند.
+//      اگر مالک ریپوی دیگری را ترجیح دهد، فقط ثابت‌های
+//      WHISPER_REPO / WHISPER_REPO_COMMIT / WHISPER_*_SHA256 همین
+//      فایل عوض می‌شوند.
 //
-// تصمیم مالک (باز): نگه‌داشتن large-v3-turbo int8 با ردپای ≈۱ گیگابایت،
-// یا رفتن سراغ مدل کوچک‌تر sherpa-Whisper (مثلاً tiny/base با چند ده تا
-// چند صد مگابایت) که دقت ASR فارسی را پایین می‌آورد. تا وقتی مالک تصمیم
-// نگیرد، turbo-int8 همان است که بک‌اند هم استفاده می‌کند و دقت آن با
-// تست‌های فاز ۱ (Gate-4) سنجیده شده است.
+// تصمیم (issue 6b، 2026-12-05): جایگزینی large-v3-turbo int8
+// (~1,039 مگابایت) با small int8 (~375 مگابایت) — مجموع دانلود
+// از 1,070,047,493 به 406,845,706 بایت (62٪ کمتر). دلیل: کار ASR
+// روی دستگاه فقط بررسی عبارت ثابت قفل است (phraseCheck در
+// PersianAsr.kt)، نه رونویسی آزاد؛ هویت گوینده فقط با CAM++
+// سنجیده می‌شود. با این حال دقت فارسی small روی FLEURS (مقالهٔ
+// Whisper، جدول 13) WER ‏55.8٪ است در برابر ~18.7٪ برای
+// large-v3-turbo — پس عبارت‌های سفارشی طولانی‌تر ممکن است بیشتر
+// رد شوند. راستی‌آزمایی روی دستگاه (Gate-4) با صدای واقعی مالک
+// پیش از اعتماد به آن لازم است؛ اگر دروازهٔ عبارت بیش از حد رد
+// کرد، برگشت به turbo فقط با عوض‌کردن ثابت‌های WHISPER_* همین
+// فایل انجام می‌شود. بک‌اند همچنان faster-whisper large-v3-turbo
+// دارد (سرور، محدودیت حجم ندارد) و عوض نشده است.
 //
 // رفتار fail-closed:
 //   * ensureModelsLoaded فقط وقتی true برمی‌گرداند که هر ۶ فایل موجود و
@@ -92,17 +104,69 @@ class ModelManager private constructor(context: Context) {
     }
 
     /**
+     * Per-file download state, cheap to compute (size only — no hashing).
+     * `downloadedBytes` counts the finished file when its size matches,
+     * else the bytes of a partial `.tmp` resume file, else 0. READY here
+     * means "present with the exact expected size"; the full SHA-256
+     * check still only happens in [ensureModelsLoaded].
+     */
+    data class ModelStatus(
+        val key: String,
+        val sizeBytes: Long,
+        val downloadedBytes: Long,
+        val state: ModelFileState,
+        val sourceUrl: String,
+    )
+
+    enum class ModelFileState { READY, PARTIAL, MISSING }
+
+    fun modelStatuses(): List<ModelStatus> = ALL_SPECS.map { spec ->
+        val target = File(modelDir(), spec.relativePath)
+        val tmp = File(target.parentFile, target.name + TMP_SUFFIX)
+        when {
+            target.isFile && target.length() == spec.sizeBytes ->
+                ModelStatus(spec.key, spec.sizeBytes, spec.sizeBytes, ModelFileState.READY, spec.url)
+            tmp.isFile && tmp.length() > 0 ->
+                ModelStatus(spec.key, spec.sizeBytes, minOf(tmp.length(), spec.sizeBytes), ModelFileState.PARTIAL, spec.url)
+            else ->
+                ModelStatus(spec.key, spec.sizeBytes, 0L, ModelFileState.MISSING, spec.url)
+        }
+    }
+
+    /**
+     * Bytes still held by the superseded Whisper directory
+     * (`whisper-large-v3-turbo-int8`), 0 when it is absent. Shown by
+     * the download screen so the user sees the old ~1 GB being freed
+     * once the new models are complete.
+     */
+    fun legacyWhisperBytes(): Long {
+        val legacy = File(modelDir(), LEGACY_WHISPER_DIR_NAME)
+        if (!legacy.isDirectory) return 0L
+        return legacy.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    /** Per-file progress report for the download screen. */
+    data class ModelProgress(
+        val key: String,
+        val fileDownloadedBytes: Long,
+        val fileTotalBytes: Long,
+        val overallFraction: Float,
+    )
+
+    /**
      * Downloads every missing or corrupt model and verifies all of them
      * with SHA-256. Returns true only if ALL models are present and
      * hash-verified afterwards. Returns false (never throws) on any
      * download / verification failure so the caller can show a Persian
      * retry message. Must be called off the main thread.
      *
-     * @param onProgress invoked as (stageName, overallFraction 0f..1f);
-     *   stageName is an English file key (e.g. "campplus"); the caller
-     *   maps it to a Persian label for display.
+     * @param onProgress invoked per file with (key, bytes downloaded
+     *   for that file, that file's total bytes, overall fraction 0f..1f);
+     *   key is an English file key (e.g. "campplus"); the caller maps
+     *   it to a Persian label for display. On success the superseded
+     *   Whisper directory (if any) is deleted to free the old ~1 GB.
      */
-    fun ensureModelsLoaded(onProgress: (String, Float) -> Unit): Boolean {
+    fun ensureModelsLoaded(onProgress: (ModelProgress) -> Unit): Boolean {
         return try {
             val dir = modelDir()
             if (!dir.exists() && !dir.mkdirs()) {
@@ -115,11 +179,18 @@ class ModelManager private constructor(context: Context) {
                 val target = File(dir, spec.relativePath)
                 target.parentFile?.mkdirs()
                 if (!isFileValid(target, spec)) {
-                    onProgress(spec.key, doneBytes.toFloat() / totalBytes)
+                    onProgress(ModelProgress(spec.key, 0L, spec.sizeBytes, doneBytes.toFloat() / totalBytes))
                     download(spec, target) { downloadedThisFile ->
                         val overall =
                             (doneBytes + downloadedThisFile).toFloat() / totalBytes
-                        onProgress(spec.key, overall.coerceIn(0f, 1f))
+                        onProgress(
+                            ModelProgress(
+                                spec.key,
+                                downloadedThisFile,
+                                spec.sizeBytes,
+                                overall.coerceIn(0f, 1f),
+                            ),
+                        )
                     }
                     if (!isFileValid(target, spec)) {
                         Log.e(TAG, "verification failed after download: ${spec.relativePath}")
@@ -127,12 +198,34 @@ class ModelManager private constructor(context: Context) {
                     }
                 }
                 doneBytes += spec.sizeBytes
-                onProgress(spec.key, doneBytes.toFloat() / totalBytes)
+                onProgress(ModelProgress(spec.key, spec.sizeBytes, spec.sizeBytes, doneBytes.toFloat() / totalBytes))
             }
+            deleteLegacyWhisperDir()
             true
         } catch (e: Exception) {
             Log.e(TAG, "ensureModelsLoaded failed", e)
             false
+        }
+    }
+
+    /**
+     * Same as [ensureModelsLoaded] with a compact (stageName,
+     * overallFraction) callback; kept for existing callers.
+     */
+    fun ensureModelsLoaded(onProgress: (String, Float) -> Unit): Boolean =
+        ensureModelsLoaded { progress -> onProgress(progress.key, progress.overallFraction) }
+
+    /**
+     * Deletes the superseded Whisper directory after a successful
+     * download. Only that exact legacy directory name is ever removed.
+     */
+    private fun deleteLegacyWhisperDir() {
+        val legacy = File(modelDir(), LEGACY_WHISPER_DIR_NAME)
+        if (!legacy.isDirectory) return
+        if (legacy.deleteRecursively()) {
+            Log.i(TAG, "removed legacy whisper dir: $LEGACY_WHISPER_DIR_NAME")
+        } else {
+            Log.w(TAG, "could not remove legacy whisper dir: $LEGACY_WHISPER_DIR_NAME")
         }
     }
 
@@ -227,7 +320,8 @@ class ModelManager private constructor(context: Context) {
     companion object {
         private const val TAG = "ModelManager"
         private const val MODELS_DIR_NAME = "models"
-        private const val WHISPER_DIR_NAME = "whisper-large-v3-turbo-int8"
+        private const val WHISPER_DIR_NAME = "whisper-small-int8"
+        private const val LEGACY_WHISPER_DIR_NAME = "whisper-large-v3-turbo-int8"
         private const val TMP_SUFFIX = ".tmp"
         private const val CONNECT_TIMEOUT_MS = 30_000
         private const val READ_TIMEOUT_MS = 60_000
@@ -237,19 +331,22 @@ class ModelManager private constructor(context: Context) {
         const val MODEL_VERSION = "3dspeaker_campplus_zh_en_16k_v1"
 
         /**
-         * R1 (2026-12-04): total on-device download for the full model
-         * set (sum of ALL_SPECS): 1,070,047,493 bytes ≈ 1.07 GB
-         * (≈ 0.997 GiB). Whisper int8 alone is 1,038,687,114 bytes
-         * (≈ 0.97 GiB). This is DOWNLOAD size on first enrollment;
-         * runtime RAM is separate and was NOT measured on a device here
-         * — no runtime measurement is possible in this VM, and the RAM
-         * cost of holding the Whisper encoder+decoder plus CAM++/VAD/
-         * AASIST sessions at once is unmeasured until an on-device run.
-         * Keep the download on Wi‑Fi / unmetered connections where the
-         * caller can choose; the guard never pulls models silently
-         * (GuardService stops itself when models are not ready).
+         * Issue 6b (2026-12-05): total on-device download for the
+         * full model set (sum of ALL_SPECS): 406,845,706 bytes
+         * ≈ 407 MB (≈ 388 MiB). Before (Whisper large-v3-turbo
+         * int8): 1,070,047,493 bytes ≈ 1.07 GB — a 663,201,787-byte
+         * (62%) reduction. Whisper small int8 alone is 375,485,327
+         * bytes. This is DOWNLOAD size on first enrollment;
+         * runtime RAM is separate and was NOT measured on a device
+         * here — no runtime measurement is possible in this VM, and
+         * the RAM cost of holding the Whisper encoder+decoder plus
+         * CAM++/VAD/AASIST sessions at once is unmeasured until an
+         * on-device run. Keep the download on Wi‑Fi / unmetered
+         * connections where the caller can choose; the guard never
+         * pulls models silently (GuardService stops itself when
+         * models are not ready).
          */
-        const val TOTAL_DOWNLOAD_BYTES = 1_070_047_493L
+        const val TOTAL_DOWNLOAD_BYTES = 406_845_706L
 
         const val CAMPPLUS_FILE_NAME = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
         const val VAD_FILE_NAME = "silero_vad.onnx"
@@ -259,17 +356,27 @@ class ModelManager private constructor(context: Context) {
         const val WHISPER_TOKENS_FILE_NAME = "tokens.txt"
 
         /**
-         * Sherpa-compatible Whisper export used on-device. Configurable:
-         * changing the repo means updating the three SHA-256 constants
-         * below to the hashes published by the new repo — downloads fail
-         * closed on any mismatch, so a stale hash can never silently load
-         * a different model.
+         * Sherpa-compatible Whisper export used on-device. The repo is
+         * pinned to one commit (WHISPER_REPO_COMMIT) so the URL + hash
+         * pair below is immutable: if the repo files ever change, the
+         * pinned URLs still serve the verified bytes. The encoder /
+         * decoder SHA-256 values were computed by downloading the exact
+         * files from these URLs on 2026-12-05 (this repo's README
+         * publishes no hash table, unlike CHOCHICHO's turbo repo);
+         * the sizes match the repo file listing. tokens.txt is the
+         * shared multilingual tokenizer — byte-identical to the turbo
+         * repo's tokens.txt, hence the same hash. Downloads fail
+         * closed on any mismatch, so a stale hash can never silently
+         * load a different model. Changing the repo means updating
+         * the three SHA-256 constants below to the hashes published
+         * by — or computed from — the new repo.
          */
-        const val WHISPER_REPO = "CHOCHICHO/twirly-whisper-large-v3-turbo-int8"
+        const val WHISPER_REPO = "csukuangfj/sherpa-onnx-whisper-small"
+        const val WHISPER_REPO_COMMIT = "8f3c18b358db4d1f2fc1eae49d75cd20989e4309"
         const val WHISPER_ENCODER_SHA256 =
-            "ca6d11c9c48163fc5643743b86a70751536ef3cbb9f3d4b87bff6b1fec9be302"
+            "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9"
         const val WHISPER_DECODER_SHA256 =
-            "3724fb420901b37e1015d99e10efa78e6df6bd3831c7889fcb9db2d81fe6ca31"
+            "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee"
         const val WHISPER_TOKENS_SHA256 =
             "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126"
 
@@ -316,23 +423,23 @@ class ModelManager private constructor(context: Context) {
                 key = "whisper_encoder",
                 relativePath = "$WHISPER_DIR_NAME/$WHISPER_ENCODER_FILE_NAME",
                 url = "https://huggingface.co/$WHISPER_REPO" +
-                    "/resolve/main/$WHISPER_ENCODER_FILE_NAME",
-                sizeBytes = 676_517_811L,
+                    "/resolve/$WHISPER_REPO_COMMIT/small-encoder.int8.onnx",
+                sizeBytes = 112_442_483L,
                 sha256 = WHISPER_ENCODER_SHA256,
             ),
             ModelSpec(
                 key = "whisper_decoder",
                 relativePath = "$WHISPER_DIR_NAME/$WHISPER_DECODER_FILE_NAME",
                 url = "https://huggingface.co/$WHISPER_REPO" +
-                    "/resolve/main/$WHISPER_DECODER_FILE_NAME",
-                sizeBytes = 361_352_573L,
+                    "/resolve/$WHISPER_REPO_COMMIT/small-decoder.int8.onnx",
+                sizeBytes = 262_226_114L,
                 sha256 = WHISPER_DECODER_SHA256,
             ),
             ModelSpec(
                 key = "whisper_tokens",
                 relativePath = "$WHISPER_DIR_NAME/$WHISPER_TOKENS_FILE_NAME",
                 url = "https://huggingface.co/$WHISPER_REPO" +
-                    "/resolve/main/$WHISPER_TOKENS_FILE_NAME",
+                    "/resolve/$WHISPER_REPO_COMMIT/small-tokens.txt",
                 sizeBytes = 816_730L,
                 sha256 = WHISPER_TOKENS_SHA256,
             ),

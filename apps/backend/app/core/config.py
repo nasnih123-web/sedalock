@@ -41,6 +41,20 @@ class Settings(BaseSettings):
     # SEDALOCK_VOICEPRINT_ENCRYPTION_KEY_B64.
     voiceprint_encryption_key_b64: str = ""
     firebase_credentials_path: str = ""
+    # Outbound email (Resend HTTPS API) for password reset. When the key
+    # or the sender is empty, request-reset still returns its generic
+    # response but no email is sent and no token is left usable (fail
+    # closed). Env: SEDALOCK_RESEND_API_KEY / SEDALOCK_EMAIL_FROM.
+    # The sender must be a verified sender/domain in Resend.
+    resend_api_key: str = ""
+    email_from: str = ""
+    # Public base URL for the reset link, e.g. https://sedalock.app. When
+    # empty the reset email carries only the code the user pastes into
+    # the app. Env: SEDALOCK_APP_BASE_URL.
+    app_base_url: str = ""
+    password_reset_token_ttl_seconds: int = 900
+    password_reset_max_requests_per_hour: int = 5
+    password_reset_max_requests_per_ip_per_hour: int = 20
     anti_spoof_threshold: float = 0.60
     anti_spoof_fail_closed: bool = True
     challenge_ttl_seconds: int = 45

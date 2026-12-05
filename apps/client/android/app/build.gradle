@@ -17,6 +17,21 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    splits {
+        // 6a — one APK per ABI. The universal APK bundled ONNX Runtime +
+        // sherpa-onnx .so files for all 4 ABIs plus ~109 MB of desktop
+        // binaries, totalling 233 MB. Per-ABI APKs (desktop binaries
+        // excluded below) are ~53 MB (arm64-v8a), ~40 MB (armeabi-v7a),
+        // ~61 MB (x86) and ~62 MB (x86_64) — measured from app-debug.apk.
+        // universalApk false: no fat APK is produced; the workflow uploads
+        // the four split APKs to a GitHub Release instead.
+        abi {
+            enable true
+            reset()
+            include 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'
+            universalApk false
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
@@ -43,6 +58,39 @@ android {
         pickFirst 'lib/armeabi-v7a/libonnxruntime.so'
         pickFirst 'lib/x86/libonnxruntime.so'
         pickFirst 'lib/x86_64/libonnxruntime.so'
+        // 6a — drop the DESKTOP native binaries (~109 MB uncompressed,
+        // ~34.5 MB stored) that the sherpa-onnx AAR drags in. They are
+        // Java resources inside the AAR's classes.jar: sherpa-onnx's JVM
+        // loader reads its native libs from the classpath path
+        // sherpa-onnx/native/<os>-<arch>/, and AGP merges jar resources
+        // into the APK at the root — which is how osx-*/win-* .dylib/.dll
+        // files ended up in an Android APK. packagingOptions.exclude drops
+        // them from the packaged APK. The Android .so files live under
+        // lib/<abi>/ (jniLibs), NOT in resources, so this exclude cannot
+        // remove them. THE WORKFLOW MUST VERIFY: after the build, unzip -l
+        // on each split APK must show zero sherpa-onnx/native entries.
+        exclude 'sherpa-onnx/native/**'
+    }
+}
+
+// 6a — distinct versionCode per ABI (Play-compatible scheme from the AGP
+// docs: ABI code * 1000 + base versionCode). With base versionCode 1:
+// armeabi-v7a = 1001, arm64-v8a = 2001, x86 = 3001, x86_64 = 4001.
+// A device that supports several ABIs is served the APK with the highest
+// versionCode among the compatible ones, i.e. the most specific ABI.
+// (applicationVariants is the AGP 8.x Groovy-DSL hook; the newer
+// androidComponents API does the same thing, but this is the form the
+// AGP docs publish for splits.)
+ext.abiCodes = ['armeabi-v7a': 1, 'arm64-v8a': 2, 'x86': 3, 'x86_64': 4]
+android.applicationVariants.all { variant ->
+    variant.outputs.each { output ->
+        def abi = output.getFilter(com.android.build.OutputFile.ABI)
+        if (abi != null) {
+            def abiCode = project.ext.abiCodes.get(abi)
+            if (abiCode != null) {
+                output.versionCodeOverride = abiCode * 1000 + variant.versionCode
+            }
+        }
     }
 }
 

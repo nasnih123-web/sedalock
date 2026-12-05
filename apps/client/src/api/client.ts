@@ -84,7 +84,10 @@ async function apiFetch(path: string, init: RequestInit, withAuth = true): Promi
     }
     const refreshed = await refreshTokens();
     if (!refreshed) {
-      useAuthStore.getState().clearAuth();
+      // 401 پس از رفرش ناموفق: فقط نشست را پایان می‌دهیم (logout)، نه
+      // reset کامل — deviceId باید بماند تا ورود بعدی همان دستگاه را
+      // دوباره ثبت کند، نه یک دستگاه تازه.
+      useAuthStore.getState().logout();
       throw error;
     }
     return requestRaw(path, init, withAuth);
@@ -161,6 +164,41 @@ export async function refreshTokens(): Promise<TokenOut | null> {
   } catch {
     return null;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Password reset (no auth needed)                                     */
+/* ------------------------------------------------------------------ */
+
+export interface RequestPasswordResetInput {
+  phone_or_email: string;
+}
+
+export interface RequestPasswordResetOut {
+  message: string;
+}
+
+/** Always returns the same generic message, whether or not the account
+ *  exists -- the server never leaks account existence. */
+export async function requestPasswordReset(
+  input: RequestPasswordResetInput,
+): Promise<RequestPasswordResetOut> {
+  return (await apiFetch('/auth/request-reset', jsonInit('POST', input), false)) as RequestPasswordResetOut;
+}
+
+export interface ConfirmPasswordResetInput {
+  token: string;
+  new_password: string;
+}
+
+export interface ConfirmPasswordResetOut {
+  password_reset: boolean;
+}
+
+export async function confirmPasswordReset(
+  input: ConfirmPasswordResetInput,
+): Promise<ConfirmPasswordResetOut> {
+  return (await apiFetch('/auth/confirm-reset', jsonInit('POST', input), false)) as ConfirmPasswordResetOut;
 }
 
 /* ------------------------------------------------------------------ */

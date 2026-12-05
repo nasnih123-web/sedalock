@@ -158,6 +158,9 @@ class VoiceLockPlugin : Plugin() {
     @Volatile
     private var guardBusSubscribed = false
 
+    @Volatile
+    private var modelDownloadRunning = false
+
     override fun load() {
         super.load()
         // App start: a token that arrived while no JWT was stored may now
@@ -845,6 +848,93 @@ class VoiceLockPlugin : Plugin() {
         } catch (e: Exception) {
             Log.e(TAG, "Get audit logs failed", e)
             call.reject("خواندن گزارش‌های محلی انجام نشد")
+        }
+    }
+
+    // -- Model downloads --------------------------------------------------------
+    //
+    // Issue 2: the enrollment screen used to show only the bare
+    // finalizeVoiceprint() failure ("دانلود مدل‌ها کامل نشد") with no
+    // per-model name, size, source or progress. These two methods expose
+    // ModelManager's status/progress to the TypeScript screen, which
+    // renders one row per model plus the network diagnostics box.
+    // downloadModels() runs on the background executor; progress rides
+    // on the "onModelDownloadProgress" listener event, and the call
+    // resolves (never rejects on a failed download) with {ready} so the
+    // screen can offer resume/retry. A second concurrent download call
+    // is rejected while one is running.
+
+    @PluginMethod
+    fun getModelStatus(call: PluginCall) {
+        try {
+            val manager = ModelManager.get(getContext())
+            val statuses = manager.modelStatuses()
+            val models = JSArray()
+            for (status in statuses) {
+                models.put(
+                    JSObject()
+                        .put("key", status.key)
+                        .put("sizeBytes", status.sizeBytes)
+                        .put("downloadedBytes", status.downloadedBytes)
+                        .put("state", status.state.name.lowercase())
+                        .put("sourceUrl", status.sourceUrl),
+                )
+            }
+            call.resolve(
+                JSObject()
+                    .put("ready", manager.isReady())
+                    .put("totalBytes", ModelManager.TOTAL_DOWNLOAD_BYTES)
+                    .put("downloadedBytes", statuses.sumOf { it.downloadedBytes })
+                    .put("legacyBytes", manager.legacyWhisperBytes())
+                    .put("models", models),
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Get model status failed", e)
+            call.reject("خواندن وضعیت مدل‌ها انجام نشد")
+        }
+    }
+
+    @PluginMethod
+    fun downloadModels(call: PluginCall) {
+        if (modelDownloadRunning) {
+            call.reject("دانلود مدل‌ها در حال انجام است")
+            return
+        }
+        modelDownloadRunning = true
+        backgroundExecutor.execute {
+            try {
+                val ready = ModelManager.get(getContext()).ensureModelsLoaded { progress ->
+                    notifyListeners(
+                        "onModelDownloadProgress",
+                        JSObject()
+                            .put("key", progress.key)
+                            .put("fileDownloadedBytes", progress.fileDownloadedBytes)
+                            .put("fileTotalBytes", progress.fileTotalBytes)
+                            .put("overallFraction", progress.overallFraction.toDouble()),
+                    )
+                }
+                if (ready) {
+                    call.resolve(JSObject().put("ready", true))
+                } else {
+                    call.resolve(
+                        JSObject()
+                            .put("ready", false)
+                            .put(
+                                "errorFa",
+                                "دانلود مدل‌ها کامل نشد؛ اتصال اینترنت را بررسی کنید و دوباره تلاش کنید",
+                            ),
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Download models failed", e)
+                call.resolve(
+                    JSObject()
+                        .put("ready", false)
+                        .put("errorFa", "دانلود مدل‌ها انجام نشد؛ دوباره تلاش کنید"),
+                )
+            } finally {
+                modelDownloadRunning = false
+            }
         }
     }
 

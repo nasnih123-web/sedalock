@@ -24,16 +24,21 @@ package ir.sedalock.app.lock
 
 import android.app.Activity
 import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import ir.sedalock.app.R
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -41,12 +46,30 @@ import java.util.Locale
 
 class LockOverlayActivity : Activity() {
 
+    // Fires exactly when the user unlocks the keyguard (see onCreate).
+    private var unlockReceiver: BroadcastReceiver? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(
             WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
                 WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
         )
+
+        // ISSUE 1 — the overlay rendered as a blank white page with only
+        // a small logo and the lock time. Root cause: this activity uses
+        // the app launch theme (AppTheme.NoActionBarLaunch, parent
+        // Theme.SplashScreen), whose `android:background` is the white
+        // splash drawable. A theme-level background is inherited by
+        // every view that does not set its own, so the overlay's
+        // TextViews painted the white splash (small centred logo)
+        // behind their text: the white title vanished on white, the
+        // grey hint was near-invisible, and only the grey lock-time
+        // line read. Fix: paint the window and every view explicitly
+        // so no theme drawable can show through, whatever the theme.
+        val overlayBackground = Color.parseColor("#121212")
+        window.setBackgroundDrawable(ColorDrawable(overlayBackground))
+        window.decorView.setBackgroundColor(overlayBackground)
 
         val lockTimeMs = intent.getLongExtra(
             EXTRA_LOCK_TIME_MS,
@@ -57,12 +80,13 @@ class LockOverlayActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(24), dp(24), dp(24), dp(24))
-            setBackgroundColor(Color.parseColor("#121212"))
+            setBackgroundColor(overlayBackground)
         }
 
         val title = TextView(this).apply {
             text = getString(R.string.overlay_title)
             setTextColor(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -75,6 +99,7 @@ class LockOverlayActivity : Activity() {
                 timeFormat.format(Date(lockTimeMs)),
             )
             setTextColor(Color.parseColor("#BDBDBD"))
+            setBackgroundColor(Color.TRANSPARENT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             gravity = Gravity.CENTER
         }
@@ -85,6 +110,7 @@ class LockOverlayActivity : Activity() {
         val hint = TextView(this).apply {
             text = getString(R.string.overlay_unlock_hint)
             setTextColor(Color.parseColor("#BDBDBD"))
+            setBackgroundColor(Color.TRANSPARENT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             gravity = Gravity.CENTER
         }
@@ -105,7 +131,42 @@ class LockOverlayActivity : Activity() {
         root.addView(title, titleParams)
         root.addView(time, timeParams)
         root.addView(hint, hintParams)
-        setContentView(root)
+        setContentView(
+            root,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        // ISSUE 1 (second half) — after unlocking, the user stayed on
+        // the overlay instead of landing in the app. onResume alone
+        // cannot dismiss it: an activity shown over the lock screen is
+        // already resumed while locked, so dismissing the keyguard does
+        // not reliably deliver another onResume. ACTION_USER_PRESENT
+        // fires exactly when the user unlocks — finish on it; the
+        // onResume keyguard check below stays as a second path.
+        unlockReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_USER_PRESENT) {
+                    finish()
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            this,
+            unlockReceiver,
+            IntentFilter(Intent.ACTION_USER_PRESENT),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    override fun onDestroy() {
+        unlockReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        unlockReceiver = null
+        super.onDestroy()
     }
 
     /**
