@@ -21,9 +21,11 @@ package ir.sedalock.app.ml
 //     شد، کالیبراسیون همان‌جا انجام می‌شود، نه با تغییر آستانهٔ دروازه.
 
 import android.content.Context
+import android.util.Log
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
+import java.util.concurrent.atomic.AtomicInteger
 
 class VadGate private constructor(context: Context) : VadEngine {
 
@@ -94,12 +96,35 @@ class VadGate private constructor(context: Context) : VadEngine {
     }
 
     companion object {
+        private const val TAG = "SedaLockVad"
+
+        /**
+         * R2 §4 — how many VadGate instances (i.e. Silero VAD sessions)
+         * this process has ever created. The singleton should keep this
+         * at 1; a count above 1 is logged as a warning so session churn
+         * (close() + re-get()) is visible instead of silent.
+         * speechDurationSeconds() itself allocates nothing per call
+         * (it reuses the one Vad and sums segment lengths).
+         */
+        private val creations = AtomicInteger(0)
+
         @Volatile
         private var instance: VadGate? = null
 
         fun get(context: Context): VadGate =
             instance ?: synchronized(this) {
-                instance ?: VadGate(context).also { instance = it }
+                instance ?: VadGate(context).also {
+                    instance = it
+                    val n = creations.incrementAndGet()
+                    if (n > 1) {
+                        Log.w(
+                            TAG,
+                            "VadGate session created $n times in this " +
+                                "process — sessions should be created once " +
+                                "and reused; check for close()/re-get churn",
+                        )
+                    }
+                }
             }
     }
 }

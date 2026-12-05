@@ -7,7 +7,9 @@ app/services/lock_pipeline.py). No code may treat an ASR match as
 speaker authentication.
 """
 
+import logging
 import re
+import threading
 from collections import Counter
 from dataclasses import dataclass
 
@@ -16,7 +18,20 @@ import numpy as np
 from app.core.config import settings
 from app.core.errors import ModelNotAvailable
 
+logger = logging.getLogger(__name__)
+
 _asr: "PersianASR | None" = None
+# Guards the lazy singleton (double-checked locking; see vad.py).
+_asr_load_lock = threading.Lock()
+# Hard bound on concurrent Whisper execution, enforced inside
+# transcribe() itself so it holds for ANY caller — including a direct
+# sync caller that bypasses the pipeline. Whisper large-v3-turbo is the
+# heaviest model in the process (int8 CPU, ~1.6 GB weights): two of
+# them running side by side would thrash CPU and memory. The pipeline
+# additionally gates ASR admission with an asyncio semaphore so a
+# waiting request does not hold an executor worker while it waits.
+_WHIPER_CONCURRENCY = 1
+_whisper_semaphore = threading.Semaphore(_WHIPER_CONCURRENCY)
 
 _ONES = ["صفر", "یک", "دو", "سه", "چهار", "پنج", "شش", "هفت", "هشت", "نه"]
 _TEENS = [
@@ -69,23 +84,49 @@ class PersianASR:
         )
 
     def transcribe(self, samples: np.ndarray) -> str:
-        segments, _info = self.model.transcribe(
-            np.asarray(samples, dtype=np.float32),
-            language="fa",
-            vad_filter=True,
-            beam_size=5,
-        )
-        return " ".join(seg.text for seg in segments).strip()
+        # Whisper runs at most once at a time in this process (see the
+        # module-level semaphore). A second caller blocks here in its
+        # own worker thread; the pipeline bounds how many such callers
+        # can exist, so this wait is itself bounded.
+        with _whisper_semaphore:
+            segments, _info = self.model.transcribe(
+                np.asarray(samples, dtype=np.float32),
+                language="fa",
+                vad_filter=True,
+                beam_size=5,
+            )
+            return " ".join(seg.text for seg in segments).strip()
 
 
 def get_asr() -> PersianASR:
-    """Lazy singleton; any load failure becomes ModelNotAvailable."""
+    """Thread-safe lazy singleton; any load failure becomes
+    ModelNotAvailable. A second construction attempt (two threads
+    racing the first load) is logged and reuses the loaded instance —
+    the model is loaded once per process, never twice.
+
+    The vendored model directory must already exist: without the
+    is_dir() check, faster-whisper would treat a missing path as a
+    model name and try to DOWNLOAD it from the Hub at runtime. Warm-up
+    and first-use must wait for the models to be present, never force
+    a download (HF Space: models arrive in the background on boot).
+    """
     global _asr
     if _asr is None:
-        try:
-            _asr = PersianASR()
-        except Exception as exc:
-            raise ModelNotAvailable("whisper-large-v3-turbo") from exc
+        with _asr_load_lock:
+            if _asr is None:
+                model_dir = settings.model_dir / "whisper-large-v3-turbo"
+                if not model_dir.is_dir():
+                    raise ModelNotAvailable("whisper-large-v3-turbo")
+                try:
+                    _asr = PersianASR()
+                except Exception as exc:
+                    raise ModelNotAvailable("whisper-large-v3-turbo") from exc
+                logger.info("Whisper model loaded (once per process)")
+            else:
+                logger.warning(
+                    "Whisper load attempted twice (concurrent first "
+                    "use); reusing the already-loaded instance"
+                )
     return _asr
 
 

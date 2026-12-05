@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.api import auth, devices, events, remote_lock, voiceprint, voiceprint_enroll
-from app.core.errors import ApiError, ModelNotAvailable
+from app.core.errors import ApiError
 
 logger = logging.getLogger(__name__)
 
@@ -20,19 +20,18 @@ async def lifespan(app: FastAPI):
     logger.info("SedaLock API starting up")
     app.state.ml_ready = False
     try:
-        from app.ml.speaker_verifier import get_verifier
+        # R2 §5: warm up all ML models once, off the event loop, so the
+        # first real request does not pay the load cost. A model whose
+        # files are not present yet (HF Space: models download in the
+        # background on first boot) stays lazy — warm-up logs it and
+        # ml_ready stays False until the verifier is actually loadable.
+        from app.services.lock_pipeline import warm_up_models
 
-        verifier = get_verifier()
-        assert verifier.dim == 192
-        app.state.ml_ready = True
-    except ModelNotAvailable:
-        app.state.ml_ready = False
-        logger.error(
-            "CAM++ model unavailable — speaker gates will fail closed (503)"
-        )
-    except AssertionError:
-        app.state.ml_ready = False
-        logger.error("Speaker verifier dimension mismatch — ML disabled")
+        app.state.ml_ready = await warm_up_models()
+        if not app.state.ml_ready:
+            logger.error(
+                "CAM++ model unavailable — speaker gates will fail closed (503)"
+            )
     except ImportError:
         # Speaker verifier module not yet available (delivered separately).
         app.state.ml_ready = False

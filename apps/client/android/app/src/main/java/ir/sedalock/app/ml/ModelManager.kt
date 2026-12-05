@@ -68,6 +68,7 @@ package ir.sedalock.app.ml
 // (نه نخ UI) صدا زده شود؛ این کلاس خودش نخ نمی‌سازد.
 
 import android.content.Context
+import android.os.Looper
 import android.util.Log
 import java.io.File
 import java.io.FileInputStream
@@ -76,6 +77,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
 
 class ModelManager private constructor(context: Context) {
 
@@ -160,6 +162,13 @@ class ModelManager private constructor(context: Context) {
      * download / verification failure so the caller can show a Persian
      * retry message. Must be called off the main thread.
      *
+     * R2 §4 — the off-main-thread rule is now ENFORCED, not just
+     * documented: a call on the main thread logs an error and returns
+     * false immediately (fail closed — never block the UI on a ~407 MB
+     * download + SHA-256 pass). All current callers already run on the
+     * plugin background executor (VoiceLockPlugin), so no caller
+     * changes behaviour.
+     *
      * @param onProgress invoked per file with (key, bytes downloaded
      *   for that file, that file's total bytes, overall fraction 0f..1f);
      *   key is an English file key (e.g. "campplus"); the caller maps
@@ -167,6 +176,14 @@ class ModelManager private constructor(context: Context) {
      *   Whisper directory (if any) is deleted to free the old ~1 GB.
      */
     fun ensureModelsLoaded(onProgress: (ModelProgress) -> Unit): Boolean {
+        if (Looper.getMainLooper().isCurrentThread) {
+            Log.e(
+                TAG,
+                "ensureModelsLoaded called on the main thread — refusing " +
+                    "to block the UI on model download + SHA-256",
+            )
+            return false
+        }
         return try {
             val dir = modelDir()
             if (!dir.exists() && !dir.mkdirs()) {
@@ -383,9 +400,27 @@ class ModelManager private constructor(context: Context) {
         @Volatile
         private var instance: ModelManager? = null
 
+        /**
+         * R2 §4 — how many ModelManager instances this process has ever
+         * created. The singleton (double-checked locking, @Volatile)
+         * was already correct; the counter only makes a second
+         * construction visible. Expected value: 1.
+         */
+        private val creations = AtomicInteger(0)
+
         fun get(context: Context): ModelManager =
             instance ?: synchronized(this) {
-                instance ?: ModelManager(context).also { instance = it }
+                instance ?: ModelManager(context).also {
+                    instance = it
+                    val n = creations.incrementAndGet()
+                    if (n > 1) {
+                        Log.w(
+                            TAG,
+                            "ModelManager created $n times in this process " +
+                                "— it should be a single shared instance",
+                        )
+                    }
+                }
             }
 
         // Full spec table (private). The public constants above stay

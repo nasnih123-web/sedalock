@@ -25,6 +25,8 @@ threshold or comparing any score across runtimes:
   alignment test does not exist yet.
 """
 
+import logging
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -32,12 +34,16 @@ import numpy as np
 from app.core.config import settings
 from app.core.errors import ApiError, ModelNotAvailable
 
+logger = logging.getLogger(__name__)
+
 # See the module docstring: neither constant may be flipped to a
 # "VALIDATED" value without the study it names.
 SPEAKER_THRESHOLD_VALIDATION = "NOT_VALIDATED"
 BACKEND_DEVICE_SCORE_ALIGNMENT = "NOT_VALIDATED"
 
 _verifier: "SpeakerVerifier | None" = None
+# Guards the lazy singleton (double-checked locking; see vad.py).
+_verifier_load_lock = threading.Lock()
 
 
 class SpeakerVerifier:
@@ -54,12 +60,21 @@ class SpeakerVerifier:
         )
         self.extractor = sherpa_onnx.SpeakerEmbeddingExtractor(config)
         self._dim = int(self.extractor.dim)
+        # The extractor object is shared by every pipeline thread and
+        # sherpa-onnx does not guarantee concurrent compute() calls on
+        # it are safe, so embedding extraction is serialized. The
+        # caller (lock_pipeline) already bounds pipeline concurrency.
+        self._lock = threading.Lock()
 
     @property
     def dim(self) -> int:
         return self._dim
 
     def extract_embedding(self, samples: np.ndarray) -> np.ndarray:
+        with self._lock:
+            return self._extract_embedding_locked(samples)
+
+    def _extract_embedding_locked(self, samples: np.ndarray) -> np.ndarray:
         # sherpa-onnx 2.x streaming API: compute() takes an OnlineStream,
         # not a raw ndarray (that was the 1.x API).
         stream = self.extractor.create_stream()
@@ -85,14 +100,25 @@ class SpeakerVerifier:
 
 
 def get_verifier() -> SpeakerVerifier:
-    """Lazy singleton; raises ModelNotAvailable when the model file is absent."""
+    """Thread-safe lazy singleton; raises ModelNotAvailable when the
+    model file is absent. A second construction attempt (two threads
+    racing the first load) is logged and reuses the loaded instance —
+    the model is loaded once per process, never twice."""
     global _verifier
     if _verifier is None:
-        model_path = (
-            settings.model_dir
-            / "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
-        )
-        if not model_path.is_file():
-            raise ModelNotAvailable("3dspeaker CAM++")
-        _verifier = SpeakerVerifier(model_path)
+        with _verifier_load_lock:
+            if _verifier is None:
+                model_path = (
+                    settings.model_dir
+                    / "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+                )
+                if not model_path.is_file():
+                    raise ModelNotAvailable("3dspeaker CAM++")
+                _verifier = SpeakerVerifier(model_path)
+                logger.info("CAM++ model loaded (once per process)")
+            else:
+                logger.warning(
+                    "CAM++ load attempted twice (concurrent first use); "
+                    "reusing the already-loaded instance"
+                )
     return _verifier

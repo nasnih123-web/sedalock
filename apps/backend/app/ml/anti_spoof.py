@@ -17,6 +17,8 @@ verified against the real model (2026-12-03): white noise scores
 bonafide 0.0047, a harmonic synthetic signal 0.0000.
 """
 
+import logging
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -25,9 +27,13 @@ import onnxruntime as ort
 from app.core.config import settings
 from app.core.errors import ModelNotAvailable
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_EXPECTED_LEN = 64600
 
 _anti_spoof: "AntiSpoof | None" = None
+# Guards the lazy singleton (double-checked locking; see vad.py).
+_anti_spoof_load_lock = threading.Lock()
 
 
 class AntiSpoof:
@@ -55,8 +61,17 @@ class AntiSpoof:
             last_dim = shape[-1]
             if isinstance(last_dim, int) and last_dim > 0:
                 self.expected_len = int(last_dim)
+        # onnxruntime documents Session.run as thread-safe, but the
+        # session is shared by every pipeline thread, so inference is
+        # serialized anyway: one lock, zero doubt, negligible cost
+        # (a single AASIST-L run is milliseconds).
+        self._lock = threading.Lock()
 
     def bonafide_prob(self, samples: np.ndarray) -> float:
+        with self._lock:
+            return self._bonafide_prob_locked(samples)
+
+    def _bonafide_prob_locked(self, samples: np.ndarray) -> float:
         x = np.asarray(samples, dtype=np.float32)
         if len(x) < self.expected_len:
             x = np.pad(x, (0, self.expected_len - len(x)))
@@ -79,11 +94,22 @@ class AntiSpoof:
 
 
 def get_anti_spoof() -> AntiSpoof:
-    """Lazy singleton; raises ModelNotAvailable when the model file is absent."""
+    """Thread-safe lazy singleton; raises ModelNotAvailable when the
+    model file is absent. A second construction attempt (two threads
+    racing the first load) is logged and reuses the loaded instance —
+    the model is loaded once per process, never twice."""
     global _anti_spoof
     if _anti_spoof is None:
-        model_path = settings.model_dir / "aasist_l.onnx"
-        if not model_path.is_file():
-            raise ModelNotAvailable("AASIST-L")
-        _anti_spoof = AntiSpoof(model_path)
+        with _anti_spoof_load_lock:
+            if _anti_spoof is None:
+                model_path = settings.model_dir / "aasist_l.onnx"
+                if not model_path.is_file():
+                    raise ModelNotAvailable("AASIST-L")
+                _anti_spoof = AntiSpoof(model_path)
+                logger.info("AASIST-L model loaded (once per process)")
+            else:
+                logger.warning(
+                    "AASIST-L load attempted twice (concurrent first "
+                    "use); reusing the already-loaded instance"
+                )
     return _anti_spoof

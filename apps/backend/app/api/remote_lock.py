@@ -24,12 +24,37 @@ from app.db.models import Device, User
 from app.ml.challenge import generate_challenge
 from app.services.fcm import (
     build_lock_command_fields,
-    send_lock_command,
+    send_lock_command_async,
     sign_lock_command,
 )
 from app.services.lock_pipeline import _log_event, run_verify_and_lock
 
 router = APIRouter(prefix="/remote-lock")
+
+# Bytes per read() call while streaming an uploaded file (see
+# _read_bounded_upload). 256 KiB keeps peak extra memory small while
+# the upload is being bounded.
+_UPLOAD_CHUNK_SIZE = 256 * 1024
+
+
+async def _read_bounded_upload(audio: UploadFile, cap_bytes: int) -> bytes:
+    """Read an uploaded file in bounded chunks, enforcing a hard cap.
+
+    Neither the Content-Length header nor UploadFile.size can be
+    trusted (both may be absent or wrong), so the stream itself is
+    measured: as soon as the accumulated bytes exceed ``cap_bytes``
+    the read aborts with 413 AUDIO_TOO_LARGE and no further bytes are
+    pulled into memory. The cap is settings.max_audio_upload_mb.
+    """
+    data = bytearray()
+    while True:
+        chunk = await audio.read(_UPLOAD_CHUNK_SIZE)
+        if not chunk:
+            break
+        data += chunk
+        if len(data) > cap_bytes:
+            raise ApiError(413, "AUDIO_TOO_LARGE", "فایل صوتی خیلی بزرگ است")
+    return bytes(data)
 
 
 class ChallengeIn(BaseModel):
@@ -111,7 +136,11 @@ async def verify_and_lock(
     if audio.size and audio.size > settings.max_audio_upload_mb * 1024 * 1024:
         raise ApiError(413, "AUDIO_TOO_LARGE", "فایل صوتی خیلی بزرگ است")
     device = await _get_owned_device(db, user_id=user.id, device_id=device_id)
-    data = await audio.read()
+    # Bounded stream read: the cap is enforced on the bytes actually
+    # received, not on the (possibly absent/wrong) declared size.
+    data = await _read_bounded_upload(
+        audio, settings.max_audio_upload_mb * 1024 * 1024
+    )
     result = await run_verify_and_lock(
         db=db,
         redis=redis,
@@ -177,7 +206,11 @@ async def emergency_pin(
         lock_mode=device.lock_mode,
     )
     sig = sign_lock_command(fields)
-    send_lock_command(fcm_token=device.fcm_token, fields=fields, signature=sig)
+    # Non-blocking FCM send (bounded pool in fcm.py); delivery
+    # semantics unchanged — still awaited before the event is logged.
+    await send_lock_command_async(
+        fcm_token=device.fcm_token, fields=fields, signature=sig
+    )
     event = await _log_event(
         db,
         user_id=user.id,
